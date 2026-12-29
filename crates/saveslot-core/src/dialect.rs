@@ -44,6 +44,13 @@ pub trait Dialect: Send + Sync + std::fmt::Debug {
         "public"
     }
 
+    /// The statement that makes `schema` the first place unqualified names are looked up. `None`
+    /// when the engine has none, or `schema` cannot be a name.
+    fn choose_schema_sql(&self, schema: &str) -> Option<String> {
+        let quoted = self.quote_ident(schema).ok()?;
+        Some(format!("SET search_path TO {quoted}"))
+    }
+
     /// The statement that changes a server setting, for the console (never run by SaveSlot).
     /// `name` is the server's own setting name.
     fn set_setting_sql(&self, name: &str, value: &str) -> String {
@@ -284,6 +291,9 @@ impl Affinity {
 }
 
 impl Dialect for SqliteDialect {
+    fn choose_schema_sql(&self, _: &str) -> Option<String> {
+        None
+    }
     fn engine(&self) -> EngineKind {
         EngineKind::Sqlite
     }
@@ -377,6 +387,21 @@ mod tests {
 #[cfg(test)]
 mod setting_tests {
     use super::*;
+
+    #[test]
+    fn a_schema_is_chosen_in_each_engines_own_words() {
+        let choose = |engine, name| dialect_for(engine).choose_schema_sql(name);
+        for engine in [EngineKind::Postgres, EngineKind::Cockroach] {
+            let sql = choose(engine, "my \"x");
+            assert_eq!(sql.as_deref(), Some("SET search_path TO \"my \"\"x\""));
+        }
+        for engine in [EngineKind::MySql, EngineKind::MariaDb] {
+            assert_eq!(choose(engine, "my `x").as_deref(), Some("USE `my ``x`"));
+        }
+        // A session cannot be told to look somewhere else first.
+        assert_eq!(choose(EngineKind::Sqlite, "main"), None);
+        assert_eq!(choose(EngineKind::Postgres, "a\0b"), None);
+    }
 
     #[test]
     fn a_setting_is_set_in_each_engines_own_words() {

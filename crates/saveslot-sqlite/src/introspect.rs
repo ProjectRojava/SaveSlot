@@ -13,12 +13,14 @@ use crate::Engine;
 /// Names under which a rowid table's rowid can be selected, in the order SQLite resolves them.
 const ROWID_ALIASES: [&str; 3] = ["rowid", "_rowid_", "oid"];
 
-struct RawColumn {
-    name: String,
+pub(crate) struct RawColumn {
+    pub(crate) name: String,
     decl: String,
-    not_null: bool,
+    /// Declared, or a key column of a `STRICT` or `WITHOUT ROWID` table.
+    pub(crate) not_null: bool,
     default: Option<String>,
-    pk: u32,
+    /// The position in the primary key, from 1; 0 outside it.
+    pub(crate) pk: u32,
     hidden: i64,
 }
 
@@ -123,7 +125,11 @@ impl Engine {
         Ok((kind, without_rowid))
     }
 
-    fn raw_columns(&self, schema: &str, table: &str) -> Result<Vec<RawColumn>, CoreError> {
+    pub(crate) fn raw_columns(
+        &self,
+        schema: &str,
+        table: &str,
+    ) -> Result<Vec<RawColumn>, CoreError> {
         let rows = self.rows(
             "SELECT name, type, \"notnull\", dflt_value, pk, hidden \
              FROM pragma_table_xinfo($2, $1) ORDER BY cid",

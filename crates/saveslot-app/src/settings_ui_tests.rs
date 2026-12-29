@@ -6,70 +6,74 @@ use gpui_kit::{AppContext as _, TestAppContext};
 use saveslot_store::{ThemeChoice, UserSettings};
 
 use crate::data_ui_tests::open_table;
-use crate::keymap::{self, DEFAULT_BINDINGS, UNBOUND_ACTIONS};
+use crate::keymap::{self, CATALOGUE, TEXT_COMMANDS};
 use crate::query_ui_tests::new_query;
 use crate::settings_view::SettingsView;
 use crate::state::AppState;
 use crate::ui_tests::{connect_main_window_with, open, setup, wait_for};
 
 #[gpui_kit::test]
-fn every_default_binding_is_a_real_action_and_every_action_is_bound_or_explained(
-    cx: &mut TestAppContext,
-) {
+fn every_action_is_in_the_catalogue_and_every_command_is_an_action(cx: &mut TestAppContext) {
     setup(cx);
     cx.update(|cx| {
-        assert_eq!(keymap::validate_defaults(cx), Vec::<String>::new());
-        let bound: std::collections::HashSet<&str> =
-            DEFAULT_BINDINGS.iter().map(|b| b.action).collect();
-        let exempt: std::collections::HashSet<&str> =
-            UNBOUND_ACTIONS.iter().map(|(a, _)| *a).collect();
-        assert!(
-            bound.is_disjoint(&exempt),
-            "an action cannot be both bound and exempt: {:?}",
-            bound.intersection(&exempt).collect::<Vec<_>>()
-        );
-        let mine: Vec<&str> = cx
+        let library: Vec<&str> = TEXT_COMMANDS.iter().map(|(name, _)| *name).collect();
+        let commands: std::collections::HashSet<&str> = CATALOGUE
+            .commands
+            .iter()
+            .map(|c| c.name)
+            .filter(|name| !library.contains(name))
+            .collect();
+        let mine: std::collections::HashSet<&str> = cx
             .all_action_names()
             .iter()
             .filter_map(|n| n.strip_prefix("saveslot::"))
+            .filter(|n| !keymap::DATA_ACTIONS.contains(n))
             .collect();
         assert!(mine.len() > 50, "actions are registered: {}", mine.len());
-        let missing: Vec<&&str> = mine
-            .iter()
-            .filter(|a| !bound.contains(**a) && !exempt.contains(**a))
-            .filter(|a| !crate::keymap::DATA_ACTIONS.contains(*a))
-            .collect();
-        assert!(
-            missing.is_empty(),
-            "actions with neither a shortcut nor an exemption: {missing:?}"
+        assert_eq!(
+            mine.symmetric_difference(&commands).collect::<Vec<_>>(),
+            Vec::<&&str>::new()
         );
-        for e in &exempt {
-            assert!(
-                mine.contains(e),
-                "exemption for an action that does not exist: {e}"
-            );
+        for (name, action) in TEXT_COMMANDS {
+            assert!(cx.build_action(action, None).is_ok(), "{name}: {action}");
         }
     });
 }
 
 #[gpui_kit::test]
-fn keybinding_overrides_apply_and_bad_ones_are_reported(cx: &mut TestAppContext) {
+fn every_action_says_whether_it_needs_a_server(cx: &mut TestAppContext) {
+    use crate::keymap::{NEEDS_SERVER, WORKS_WITHOUT_SERVER};
     setup(cx);
-    cx.update(|cx| {
-        let mut o = std::collections::BTreeMap::new();
-        o.insert("ctrl-alt-q".to_owned(), "NewQueryTab".to_owned());
-        o.insert("ctrl-alt-w".to_owned(), "NoSuchAction".to_owned());
-        o.insert("not a key".to_owned(), "Quit".to_owned());
-        let problems = keymap::apply_overrides(cx, &o);
-        assert_eq!(problems.len(), 2, "{problems:?}");
-        assert!(problems.iter().any(|p| p.contains("NoSuchAction")));
-        let km = cx.key_bindings();
-        let found = km.borrow().bindings().any(|b| {
-            b.action().name() == "saveslot::NewQueryTab"
-                && format!("{:?}", b.keystrokes()).contains("alt")
-        });
-        assert!(found, "the override is bound");
+    let mine: std::collections::BTreeSet<&str> = cx.update(|cx| {
+        cx.all_action_names()
+            .iter()
+            .filter_map(|n| n.strip_prefix("saveslot::"))
+            .collect()
     });
+    let undecided: Vec<&str> = mine
+        .iter()
+        .copied()
+        .filter(|a| NEEDS_SERVER.contains(a) == WORKS_WITHOUT_SERVER.contains(a))
+        .collect();
+    assert!(
+        undecided.is_empty(),
+        "each action has to be in exactly one list of keymap/catalogue.rs, and these are in none or in both: \
+         {undecided:?}. Add an action to NEEDS_SERVER when it reads or changes rows, runs something \
+         or changes a database: a DDL folder then hides it, and what it does has to be refused there \
+         too. Add it to WORKS_WITHOUT_SERVER when files, the structure SaveSlot has read or the app \
+         itself are enough."
+    );
+    for (list, names) in [
+        ("NEEDS_SERVER", NEEDS_SERVER),
+        ("WORKS_WITHOUT_SERVER", WORKS_WITHOUT_SERVER),
+    ] {
+        for (i, name) in names.iter().enumerate() {
+            assert!(
+                mine.contains(name) && !names[..i].contains(name),
+                "{list} names {name} twice, or there is no such action: remove it"
+            );
+        }
+    }
 }
 
 #[gpui_kit::test]

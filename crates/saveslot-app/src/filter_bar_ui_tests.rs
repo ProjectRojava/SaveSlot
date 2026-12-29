@@ -313,3 +313,56 @@ fn the_clear_button_shows_only_when_there_is_something_to_clear(cx: &mut TestApp
     frame(cx, &c);
     assert!(drawn(cx, &c, CLEAR).is_none());
 }
+
+#[gpui_kit::test]
+fn typing_in_the_sort_field_with_a_cell_selected_stays_in_the_field(cx: &mut TestAppContext) {
+    let (c, data, grid, _dir) = sqlite_table(
+        cx,
+        &[
+            "CREATE TABLE phase18_sort (id INTEGER PRIMARY KEY, name TEXT)",
+            "INSERT INTO phase18_sort VALUES (1, 'a'), (2, 'b')",
+        ],
+        "phase18_sort",
+    );
+    grid.update(cx, |t, cx| {
+        t.delegate_mut().select_cell(0, 1, false);
+        cx.notify();
+    });
+    cx.update_window(c.window, |_, w, cx| {
+        data.update(cx, |d, cx| d.focus_order_for_test(w, cx))
+    })
+    .unwrap();
+    frame(cx, &c);
+
+    type_text(cx, &c, "id desc");
+
+    let order = data.read_with(cx, |d, cx| d.order_text_for_test(cx));
+    let editing = grid.read_with(cx, |t, _| t.delegate().editing_cell());
+    assert_eq!((order.as_str(), editing), ("id desc", None));
+}
+
+#[gpui_kit::test]
+fn typing_on_a_selected_cell_still_starts_an_edit(cx: &mut TestAppContext) {
+    let (c, _data, grid, _dir) = sqlite_table(
+        cx,
+        &[
+            "CREATE TABLE phase18_type (id INTEGER PRIMARY KEY, name TEXT)",
+            "INSERT INTO phase18_type VALUES (1, 'a')",
+        ],
+        "phase18_type",
+    );
+    cx.update_window(c.window, |_, w, cx| {
+        grid.update(cx, |t, cx| {
+            t.delegate_mut().select_cell(0, 1, false);
+            cx.notify();
+        });
+        gpui_kit::Focusable::focus_handle(grid.read(cx), cx).focus(w, cx);
+    })
+    .unwrap();
+    frame(cx, &c);
+
+    press(cx, &c, "x");
+
+    let editing = grid.read_with(cx, |t, _| t.delegate().editing_cell());
+    assert_eq!(editing, Some((0, 1)));
+}

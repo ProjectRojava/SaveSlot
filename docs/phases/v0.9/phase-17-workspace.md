@@ -9,6 +9,8 @@
 | **Roadmap refs** | [§7.13 WS](../../roadmap.md#713-workspace-files-and-history-ws), [§7.15 CU](../../roadmap.md#715-customization-and-extensibility-cu), [§8 Security](../../roadmap.md#8-security-privacy-and-safety) |
 | **Feature IDs** | WS-1–WS-5; SC-11; CN-2, CN-15; NAV-1 (files, symbols), NAV-6; RUN-9; CU-2, CU-3, CU-5, CU-6; DBG-1 (stretch) |
 
+> **Split across two releases.** 17a–17e shipped in v0.9.0. 17f–17l (DDL folder data sources, run configurations, imports from other tools, keymaps, themes, external tools and settings export, the debugger) were not started and moved to v0.10; their files are in [`docs/phases/v0.10/`](../v0.10/). Acceptance criteria 5, 6 and 7, and run configurations in criterion 1, are met there.
+
 ## Goal
 
 SaveSlot becomes a place where SQL *projects* live: folders of scripts bound to data sources, committed to Git, with local history, bookmarks, run configurations, and DDL folders treated as data sources. Users can make SaveSlot feel like home with keymaps, themes, and external tools. If time allows, PostgreSQL routines get a debugger.
@@ -126,20 +128,20 @@ What v0.8 leaves that this phase builds on:
 
 This phase is too large for one change. It is implemented as the subphases below; each has its own checklist, tests and acceptance. The criteria above are met when all of them are done (criterion 7 is adjusted in 17h: SSH settings are reported, not imported, until SSH tunnels exist).
 
-| Subphase | Scope | Depends on | Size |
-|---|---|---|---|
-| [17a](phase-17a-spikes-and-adrs.md) | ADR-085 (workspaces, naming, format, secrets, scopes); spikes S24 (`gix`), S25 (`pldbgapi`) | Phase 15 | M |
-| [17b](phase-17b-workspaces-and-files.md) | Open folder, Files window, editing files, mappings, workspace data sources, secret check, scratches, workspace scope (WS-1–WS-3, CN-2) | 17a | L |
-| [17c](phase-17c-index-search-bookmarks.md) | File index and watcher, Files and Symbols in Search Everywhere, workspace-wide usages and rename, bookmarks (NAV-1, NAV-6, NAV-3) | 17b | L |
-| [17d](phase-17d-local-history.md) | Local history with labels, diff and restore (WS-4) | 17b | M |
-| [17e](phase-17e-git-status.md) | Read-only Git: status, gutter markers, diff with HEAD, branch (WS-5) | 17a, 17b | M |
-| [17f](phase-17f-ddl-data-sources.md) | DDL folder data sources (SC-11) | 17b, 17c | M |
-| [17g](phase-17g-run-configurations.md) | Run configurations (RUN-9) | 17b | M |
-| [17h](phase-17h-import-from-other-tools.md) | Import from DBeaver and DataGrip (CN-15) | — | M |
-| [17i](phase-17i-keymaps.md) | Keymap presets, `keymap.toml`, settings page, stable action names (CU-2) | — | M |
-| [17j](phase-17j-themes.md) | High-contrast themes, live reload, OS appearance while running, token colours (CU-3) | 15s | S |
-| [17k](phase-17k-external-tools-and-settings-export.md) | External tools, settings export and import (CU-5, CU-6); may slip | — | M |
-| [17l](phase-17l-plpgsql-debugger.md) | PL/pgSQL debugger (DBG-1, stretch) | 17a (S25 go) | L |
+| Subphase | Scope | Depends on | Size | Release |
+|---|---|---|---|---|
+| [17a](phase-17a-spikes-and-adrs.md) | ADR-085 (workspaces, naming, format, secrets, scopes); spikes S24 (`gix`), S25 (`pldbgapi`) | Phase 15 | M | v0.9 |
+| [17b](phase-17b-workspaces-and-files.md) | Open folder, Files window, editing files, mappings, workspace data sources, secret check, scratches, workspace scope (WS-1–WS-3, CN-2) | 17a | L | v0.9 |
+| [17c](phase-17c-index-search-bookmarks.md) | File index and watcher, Files and Symbols in Search Everywhere, workspace-wide usages and rename, bookmarks (NAV-1, NAV-6, NAV-3) | 17b | L | v0.9 |
+| [17d](phase-17d-local-history.md) | Local history with labels, diff and restore (WS-4) | 17b | M | v0.9 |
+| [17e](phase-17e-git-status.md) | Read-only Git: status, gutter markers, diff with HEAD, branch (WS-5) | 17a, 17b | M | v0.9 |
+| [17f](../v0.10/phase-17f-ddl-data-sources.md) | DDL folder data sources (SC-11) | 17b, 17c | M | v0.10 |
+| [17g](../v0.10/phase-17g-run-configurations.md) | Run configurations (RUN-9) | 17b | M | v0.10 |
+| [17h](../v0.10/phase-17h-import-from-other-tools.md) | Import from DBeaver and DataGrip (CN-15) | — | M | v0.10 |
+| [17i](../v0.10/phase-17i-keymaps.md) | Keymap presets, `keymap.toml`, settings page, stable action names (CU-2) | — | M | v0.10 |
+| [17j](../v0.10/phase-17j-themes.md) | High-contrast themes, live reload, OS appearance while running, token colours (CU-3) | 15s | S | v0.10 |
+| [17k](../v0.10/phase-17k-external-tools-and-settings-export.md) | External tools, settings export and import (CU-5, CU-6); may slip | — | M | v0.10 |
+| [17l](../v0.10/phase-17l-plpgsql-debugger.md) | PL/pgSQL debugger (DBG-1, stretch) | 17a (S25 go) | L | v0.10 |
 
 Suggested order:
 
@@ -149,4 +151,4 @@ Suggested order:
 
 ## Definition of done
 
-Acceptance criteria green together with Phase 16; v0.9.0 released; `docs/user/workspaces.md` and `docs/user/customization.md` written.
+Acceptance criteria green together with Phase 16 for 17a–17e in v0.9.0, and together with Phase 18 for 17f–17l in v0.10.0; `docs/user/workspaces.md` and `docs/user/customization.md` written.

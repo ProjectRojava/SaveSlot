@@ -346,6 +346,21 @@ pub fn ok(t: &Target, r: &ExecResult, sql: &str) {
     }
 }
 
+/// Memory this process has in use, in MB. 0 on Windows, where nothing here can tell.
+pub fn rss_mb() -> f64 {
+    let ps = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output();
+    ps.ok()
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .parse::<f64>()
+                .ok()
+        })
+        .map_or(0.0, |kb| kb / 1024.0)
+}
+
 /// Poll `fut` on the calling thread without any runtime: the handle's futures are
 /// executor-agnostic, as the UI relies on.
 pub fn block_on<F: std::future::Future>(fut: F) -> F::Output {

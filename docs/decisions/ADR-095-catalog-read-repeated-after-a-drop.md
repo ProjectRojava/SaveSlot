@@ -12,7 +12,8 @@ SQL cannot avoid this: there is no variant of these functions that skips a missi
 
 ## Decision
 
-1. **A model query that fails this way is sent again**, at most five times in all. The new attempt has a new snapshot, which no longer lists the dropped object.
+1. **A model query that fails this way is sent again**, at most eight times in all. The new attempt has a new snapshot, which no longer lists the dropped object.
+   Before each new attempt the server waits (`pg_sleep`), 10 ms at first and then longer, a little over a second in all (2026-12-28). CockroachDB lists a function until its drop is on disk. On a server with a slow disk that outlasted five attempts without a pause, about 30 ms.
 2. The error is recognised by its SQLSTATE and the start of its text (`could not open relation with OID `, `cache lookup failed for `). `XX000` alone covers every internal error. On CockroachDB it is `42883` with a text that ends in ` is being dropped`; `42883` alone also means a function that never existed. Neither server translates these texts.
 3. **Never inside a transaction**: the error has aborted it, so the original error is returned.
 
@@ -21,4 +22,4 @@ This does not loosen the rule for writes, where only `40001` is retried: these q
 ## Consequences
 
 - An object listed by an earlier query of the same read may already be gone. The schema's fingerprint is taken first, so the next check sees the difference and reads the schema again.
-- A damaged catalog raises the same error every time. It is reported after the fifth attempt.
+- A damaged catalog raises the same error every time. It is reported after the eighth attempt, a second or two later.

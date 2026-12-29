@@ -181,6 +181,9 @@ pub async fn generate(
     jobs: Vec<GenerateJob>,
     control: &Control,
 ) -> Result<Vec<(String, u64)>, TransferError> {
+    session
+        .check_runs_statements()
+        .map_err(TransferError::Source)?;
     if session.info().read_only {
         return Err(TransferError::Source(CoreError::Invalid(
             "this connection is read-only, so no test data can be generated".into(),

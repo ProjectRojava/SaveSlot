@@ -111,10 +111,12 @@ fn format(bytes: &[u8]) -> Option<ImageFormat> {
     })
 }
 
-fn start_workers() -> Sender<Job> {
-    let (tx, rx) = channel::<Job>();
-    let rx = Arc::new(Mutex::new(rx));
+fn agent() -> ureq::Agent {
+    let tls = ureq::tls::TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(saveslot_pg::crypto_provider())
+        .build();
     let config = ureq::Agent::config_builder()
+        .tls_config(tls)
         .timeout_global(Some(TIMEOUT))
         // Tile servers ask clients to identify themselves; this names the program only.
         .user_agent(concat!(
@@ -123,7 +125,13 @@ fn start_workers() -> Sender<Job> {
             " (map tiles)"
         ))
         .build();
-    let agent = ureq::Agent::new_with_config(config);
+    ureq::Agent::new_with_config(config)
+}
+
+fn start_workers() -> Sender<Job> {
+    let (tx, rx) = channel::<Job>();
+    let rx = Arc::new(Mutex::new(rx));
+    let agent = agent();
     for i in 0..WORKERS {
         let (rx, agent) = (rx.clone(), agent.clone());
         let spawned = std::thread::Builder::new()
@@ -160,5 +168,27 @@ fn work(rx: &Mutex<Receiver<Job>>, agent: &ureq::Agent) {
             tracing::debug!(error = %e, "map tile not loaded");
         }
         let _ = job.reply.send(result);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The client has no crypto backend of its own: without one it fails before it says a word.
+    #[test]
+    fn a_tile_server_is_greeted_over_tls() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+        let port = server.local_addr().expect("a bound address").port();
+        let greeting = std::thread::spawn(move || {
+            use std::io::Read as _;
+            let (mut stream, _) = server.accept().expect("the client connects");
+            let mut first = [0; 1];
+            stream.read_exact(&mut first).map(|()| first[0])
+        });
+        let answer = agent().get(format!("https://127.0.0.1:{port}/")).call();
+        assert!(answer.is_err(), "the server hangs up");
+        // 22: a TLS handshake record.
+        assert_eq!(greeting.join().expect("the server ran").ok(), Some(22));
     }
 }

@@ -17,7 +17,7 @@ SaveSlot decides from the statement text, and errs on the side of "this writes":
 ## While a transaction is open
 
 - The badge shows how long it has been open and how many statements it holds: `Transaction open 12s · 3 statements`. If a statement fails the badge says the transaction must be rolled back.
-- **Commit** (Ctrl+Alt+Enter) and **Roll back** appear in the toolbar only while a transaction is open, and end it. Closing the tab, disconnecting or quitting asks what to do with it.
+- **Commit** (Ctrl+Alt+Enter) and **Roll back** appear in the toolbar only while a transaction is open, and end it. Closing the tab, disconnecting or quitting asks what to do with it. When you close a tab, **Commit and close** closes it only once the server has confirmed the commit: if the commit fails, or no answer comes, the tab stays open. A transaction that has failed can only be rolled back. **Cancel** has the focus, so Enter cancels.
 - The bookmark-plus button creates a savepoint, a point you can return to. The bookmark button next to it lists the savepoints; picking one rolls back to it (later savepoints are dropped, the one you rolled back to stays). Savepoints you type yourself appear too.
 - After 5 minutes idle (Settings → Connections) SaveSlot warns once that the transaction is still holding locks.
 

@@ -2,16 +2,19 @@
 
 use std::fs;
 
+mod archive;
 mod auth_source;
 mod bookmarks;
 mod connections;
 mod db;
+mod ddl_folder;
 mod diagrams;
 mod drafts;
 mod export_file;
 mod file_history;
 mod files;
 mod filters;
+mod foreign;
 mod fsutil;
 mod git;
 #[cfg(test)]
@@ -20,19 +23,27 @@ mod history;
 mod index;
 #[cfg(test)]
 mod index_tests;
+mod keymap;
 mod layouts;
 mod model_store;
+mod newer;
 mod params;
 mod profile_file;
 mod routines;
+mod run_configs;
 mod script_files;
 mod secrets;
 mod settings;
 mod snapshots;
+mod tools;
 mod virtual_keys;
 mod watch;
 mod workspace;
 
+pub use archive::{
+    Careful, CarefulId, Change, ExportError, ImportError, Item, Judge, Merged, Preview,
+    ReadArchiveError, Report, SectionPreview, Setup, Ticks, compare, merged,
+};
 pub use auth_source::{
     AuthError, COMMAND_TIMEOUT, my_cnf_path, pgpass_path, read_my_cnf, resolve_external,
     resolve_with, run_command,
@@ -40,34 +51,43 @@ pub use auth_source::{
 pub use bookmarks::{load_bookmarks, save_bookmarks};
 pub use connections::{CONNECTIONS_VERSION, LoadedConnections};
 pub use db::LocalDb;
+pub use ddl_folder::{
+    DdlFolder, DdlFolderError, DdlText, UnreadFile, is_sql_file, read_ddl_folder,
+};
 pub use diagrams::{DiagramPosition, DiagramState, DiagramTable};
 pub use drafts::{Draft, DraftStore, MAX_DRAFT_CHARS, Recovery};
 pub use export_file::{ExportSink, default_export_dir};
 pub use file_history::{FileHistory, HistorySnapshot, SnapshotReason};
 pub use files::{
-    DirEntry, FileError, FileStamp, MAX_TEXT_FILE, TextFile, create_dir, create_file, list_dir,
-    move_to_trash, read_text, rename, save_all_or_none, save_text, scratch_dir,
+    DirEntry, FileError, FileStamp, MAX_TEXT_FILE, TextFile, create_dir, create_file, create_text,
+    list_dir, move_to_trash, read_text, rename, save_all_or_none, save_text, scratch_dir,
 };
 pub use filters::{FilterHistory, MAX_FILTERS};
+pub use foreign::{ForeignError, ForeignFile, ForeignRoots, find_foreign, read_foreign};
 pub use fsutil::atomic_write;
 pub use git::{GitState, GitStatus, GitUnreadable, Head, git_status, head_text};
 pub use history::{DEFAULT_MAX_ENTRIES, HistoryEntry, HistoryQuery, HistoryStore, MAX_SQL_CHARS};
 pub use index::{FileIndex, IndexEntry};
+pub use keymap::LoadedKeymap;
 pub use layouts::ColumnLayouts;
 pub use model_store::ModelStore;
+pub use newer::NewerFile;
 pub use params::{MAX_REMEMBERED, ParamStore};
 pub use routines::{MAX_VERSIONS, RoutineVersion, RoutineVersions};
+pub use run_configs::LoadedRunConfigs;
 pub use script_files::{ScriptFile, ScriptFileError, read_folder, write_all_or_none};
 pub use secrets::{
     KeyringSecretStore, MemorySecretStore, SecretError, SecretStore, open_secret_store,
 };
 pub use settings::{
     Advanced, Connections, DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, DEFAULT_PASTEL_HUE, Data,
-    General, History, LoadedSettings, Map, PASTEL_DARK_THEME, PASTEL_LIGHT_THEME, PIXEL_DARK_THEME,
-    PIXEL_LIGHT_THEME, SETTINGS_VERSION, ThemeChoice, UserSettings,
+    EditorColors, General, HIGH_CONTRAST_DARK_THEME, HIGH_CONTRAST_LIGHT_THEME, History,
+    LoadedSettings, Map, NotAColor, PASTEL_DARK_THEME, PASTEL_LIGHT_THEME, PIXEL_DARK_THEME,
+    PIXEL_LIGHT_THEME, PartColors, Rgb, SETTINGS_VERSION, SqlPart, ThemeChoice, UserSettings,
 };
 pub use snapshots::{ModelSnapshots, SnapshotInfo};
 use std::path::{Path, PathBuf};
+pub use tools::LoadedTools;
 pub use watch::Watcher;
 pub use workspace::{
     OpenWorkspace, WORKSPACE_DIR, WorkspaceError, WorkspaceUser, claiming_workspace, index_cache,
@@ -94,6 +114,8 @@ pub enum StoreError {
     Db(#[from] rusqlite::Error),
     #[error("{0}")]
     Invalid(String),
+    #[error("{0}")]
+    Newer(NewerFile),
 }
 
 /// Window geometry remembered between launches.
@@ -120,8 +142,6 @@ impl Default for WindowState {
 pub struct AppStateFile {
     #[serde(default)]
     pub window: Option<WindowState>,
-    #[serde(default)]
-    pub dark_mode: Option<bool>,
     /// Profile id -> unix seconds of the last successful connect (list sort order).
     #[serde(default)]
     pub last_used: std::collections::BTreeMap<String, u64>,
@@ -209,6 +229,10 @@ impl Store {
             d.config_dir().to_path_buf(),
             d.data_dir().to_path_buf(),
         ))
+    }
+
+    pub(crate) fn database_path(&self) -> PathBuf {
+        self.data_dir.join(db::FILE)
     }
 
     pub fn log_dir(&self) -> PathBuf {
@@ -437,7 +461,6 @@ mod tests {
                 width: 3.0,
                 height: 4.0,
             }),
-            dark_mode: Some(true),
             last_used: Default::default(),
             last_server: [("id".to_owned(), "CockroachDB v26.4.0".to_owned())].into(),
             sidebar_width: Some(300.0),
@@ -449,6 +472,19 @@ mod tests {
         };
         s.save_state(&st).unwrap();
         assert_eq!(s.load_state(), st);
+    }
+
+    /// SaveSlot up to 0.9 kept the last switch between light and dark there.
+    #[test]
+    fn a_state_file_with_the_old_switch_is_read() {
+        let (_d, s) = store();
+        fs::create_dir_all(&s.config_dir).unwrap();
+        let file = s.config_dir.join("state.json");
+        fs::write(&file, r#"{"dark_mode":true,"sidebar_width":300.0}"#).unwrap();
+        let state = s.load_state();
+        assert_eq!(state.sidebar_width, Some(300.0));
+        s.save_state(&state).unwrap();
+        assert!(!fs::read_to_string(file).unwrap().contains("dark_mode"));
     }
 
     #[test]

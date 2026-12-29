@@ -11,7 +11,7 @@ use saveslot_core::{
 };
 
 use crate::catalog::{Catalog, QueryId};
-use crate::session::SessionHandle;
+use crate::session::{SessionHandle, ddl};
 
 fn cell(row: &[saveslot_core::Cell], i: usize) -> Option<String> {
     row.get(i).and_then(|c| c.as_str()).map(str::to_owned)
@@ -46,12 +46,16 @@ impl SessionHandle {
         Catalog::from_info(self.info())
     }
 
-    /// SQLite sessions introspect on the engine's thread instead of through catalog queries.
+    /// SQLite sessions introspect on the engine's thread instead of through catalog queries. Not
+    /// for a DDL folder in SQLite's dialect, which has no file.
     pub(crate) fn is_sqlite(&self) -> bool {
-        self.info().engine == EngineKind::Sqlite
+        !self.is_ddl_folder() && self.info().engine == EngineKind::Sqlite
     }
 
     pub async fn list_databases(&self) -> Result<Vec<DatabaseInfo>, CoreError> {
+        if self.is_ddl_folder() {
+            return Ok(vec![self.folder_database()]);
+        }
         if self.is_sqlite() {
             return self.on_sqlite(|e| Ok(e.list_databases())).await;
         }
@@ -83,6 +87,9 @@ impl SessionHandle {
     }
 
     pub async fn list_schemas(&self) -> Result<Vec<SchemaInfo>, CoreError> {
+        if let Some(structure) = self.structure() {
+            return Ok(self.folder_schemas(&structure));
+        }
         if self.is_sqlite() {
             return self.on_sqlite(|e| e.list_schemas()).await;
         }
@@ -122,6 +129,9 @@ impl SessionHandle {
     }
 
     pub async fn list_relations(&self, schema: &str) -> Result<Vec<RelationInfo>, CoreError> {
+        if let Some(structure) = self.structure() {
+            return Ok(ddl::relations(ddl::schema_named(&structure, schema)?));
+        }
         if self.is_sqlite() {
             let schema = schema.to_owned();
             return self.on_sqlite(move |e| e.list_relations(&schema)).await;

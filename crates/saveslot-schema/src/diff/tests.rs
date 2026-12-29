@@ -1,6 +1,6 @@
 use proptest::prelude::*;
 use saveslot_core::IndexKey;
-use saveslot_model::{ForeignRef, ObjectId};
+use saveslot_model::ForeignRef;
 
 use super::*;
 use crate::generate::database;
@@ -357,6 +357,55 @@ fn unreadable_sides_and_unrelated_engines_are_errors_not_equality() {
         ),
         Err(DiffError::Engines(PG, EngineKind::Sqlite))
     );
+}
+
+#[test]
+fn a_key_column_is_compared_by_whether_it_can_hold_null() {
+    let shop = |nullable, type_name: &str, options: fn(&mut TableBody)| {
+        let id = Column {
+            nullable,
+            ..column("id", type_name)
+        };
+        let key = constraint("", ConstraintKind::PrimaryKey, &["id"]);
+        let mut t = table("t", vec![id, column("n", "text")], vec![key]);
+        let Body::Table(body) = &mut t.body else {
+            panic!("a table");
+        };
+        options(body);
+        db(vec![t])
+    };
+    let plain: fn(&mut TableBody) = |_| {};
+    let changes = |left: &DatabaseModel, right: &DatabaseModel| {
+        let side = |model| Side {
+            model,
+            engine: EngineKind::Sqlite,
+        };
+        diff(side(left), side(right), &DiffOptions::default()).expect("comparable")
+    };
+    // The rowid, and the keys of STRICT and WITHOUT ROWID tables, never hold one.
+    for (type_name, options) in [
+        ("INTEGER", plain),
+        ("text", |t| t.strict = true),
+        ("text", |t| t.without_rowid = true),
+    ] {
+        let (bare, said) = (
+            shop(true, type_name, options),
+            shop(false, type_name, options),
+        );
+        assert_eq!(changes(&bare, &said), vec![]);
+        assert_eq!(changes(&said, &bare), vec![]);
+    }
+    // Any other key does unless it says otherwise.
+    let (bare, said) = (shop(true, "text", plain), shop(false, "text", plain));
+    let [loosened] = &changes(&said, &bare)[..] else {
+        panic!("one change");
+    };
+    assert_eq!(loosened.destructive, None);
+    let [tightened] = &changes(&bare, &said)[..] else {
+        panic!("one change");
+    };
+    let why = tightened.destructive.as_deref().unwrap_or_default();
+    assert!(why.contains("NOT NULL on id fails"), "{why}");
 }
 
 fn engines() -> impl Strategy<Value = EngineKind> {

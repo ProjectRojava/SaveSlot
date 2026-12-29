@@ -11,8 +11,8 @@ use crate::syntax_kind::SyntaxKind::{self, *};
 
 use super::expr::{COMPARE, expect_close, expr, expr_bp, expr_list};
 use super::select::{
-    alias, column_list, from_clause, name_token, select_items, starts_query, table_ref,
-    trailing_clauses,
+    alias, column_list, from_clause, locking_clause, name_token, select_items, starts_query,
+    table_ref, trailing_clauses,
 };
 use super::target_ref;
 
@@ -209,6 +209,12 @@ fn on_conflict(p: &mut Parser<'_>) {
     if p.eat_keyword("nothing") {
     } else if p.eat_keyword("update") {
         set_clause(p);
+        where_clause(p);
+    } else if p.dialect() == Dialect::Postgres && p.eat_keyword("select") {
+        // PostgreSQL 19: `RETURNING` gives the row that was there.
+        if p.at_keyword("for") {
+            locking_clause(p);
+        }
         where_clause(p);
     } else {
         p.error_expected("`NOTHING` or `UPDATE`");

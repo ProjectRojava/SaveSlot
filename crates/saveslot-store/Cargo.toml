@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 saveslot-core.workspace = true
 saveslot-model.workspace = true
+chrono.workspace = true
 directories.workspace = true
 keyring.workspace = true
 gix = { version = "=0.90.0", default-features = false, features = ["status", "index", "excludes", "parallel", "sha1"] }
@@ -26,6 +27,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 saveslot-model = { workspace = true, features = ["testing"] }
+proptest = "1"
 tempfile = "3"
 
 [lints]

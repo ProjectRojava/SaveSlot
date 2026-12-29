@@ -1,5 +1,7 @@
 # Performance baseline (Phase 7, in progress)
 
+Numbers for v0.10 against every budget are in [v0.10.md](v0.10.md).
+
 Hardware: AMD Ryzen 7 5800H, 30 GB RAM, NVMe SSD, Linux 7.0 (Ubuntu), release-agnostic debug test build, PostgreSQL 18 and CockroachDB (single node, insecure) in Docker on the same machine.
 
 ## Measured

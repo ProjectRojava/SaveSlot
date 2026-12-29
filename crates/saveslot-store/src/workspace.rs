@@ -6,20 +6,26 @@ use std::fs;
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
-use saveslot_core::workspace::{RelPath, WorkspaceDoc, check_secrets, resolve_mapping};
+use saveslot_core::workspace::{
+    RelPath, WORKSPACE_FORMAT, WorkspaceDoc, check_secrets, resolve_mapping,
+};
 use saveslot_core::{AuthSource, EnvTag, VirtualSchema};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::fsutil::atomic_write;
+use crate::newer::Format;
 use crate::profile_file::ProfileFile;
 use crate::{Store, StoreError};
 
 /// The folder inside a workspace that SaveSlot writes to.
 pub const WORKSPACE_DIR: &str = ".saveslot";
 const WORKSPACE_FILE: &str = "workspace.toml";
-const USER_FILE: &str = "workspaces.toml";
-const USER_VERSION: u32 = 1;
+pub(crate) const USER_FORMAT: Format = Format {
+    file: "workspaces.toml",
+    version: 1,
+    needs: "0.9.0",
+};
 const MAX_WORKSPACE_FILE: u64 = 1024 * 1024;
 
 const VIRTUAL_FILE: &str = "virtual.toml";
@@ -113,6 +119,17 @@ impl OpenWorkspace {
         read_workspace_file(&self.root, name)
     }
 
+    /// As [`Self::read`], but tells a file that is not there from one that cannot be read.
+    pub(crate) fn read_or_missing(&self, name: &str) -> Result<Option<String>, WorkspaceError> {
+        match read_small(&self.target(name)?) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(WorkspaceError::Unreadable {
+                file: name.to_string(),
+            }),
+        }
+    }
+
     /// The virtual keys and columns of one data source (by its id in the file), and a notice
     /// when `virtual.toml` could not be used.
     pub fn load_virtual(&self, source: Uuid) -> (VirtualSchema, Option<String>) {
@@ -140,6 +157,7 @@ impl OpenWorkspace {
         let mut file = match self.read(VIRTUAL_FILE) {
             None => ProfileFile {
                 version: VIRTUAL_VERSION,
+                needs: "",
                 profiles: BTreeMap::new(),
             },
             Some(text) => toml::from_str::<ProfileFile<VirtualSchema>>(&text)
@@ -175,9 +193,15 @@ impl OpenWorkspace {
         if name.ends_with(".toml")
             && let Ok(old) = fs::read_to_string(&path)
         {
+            // Only `workspace.toml` has moved past format 1.
+            let newest = if name == WORKSPACE_FILE {
+                WORKSPACE_FORMAT
+            } else {
+                1
+            };
             match toml::from_str::<toml::Table>(&old) {
                 Err(_) => return Err(WorkspaceError::Unreadable { file }),
-                Ok(t) if t.get("format").and_then(toml::Value::as_integer) > Some(1) => {
+                Ok(t) if t.get("format").and_then(toml::Value::as_integer) > Some(newest) => {
                     return Err(WorkspaceError::Newer { file });
                 }
                 Ok(_) => {}
@@ -340,7 +364,7 @@ pub struct WorkspaceUser {
 
 impl Store {
     pub fn load_workspace_user(&self, id: Uuid) -> WorkspaceUser {
-        match self.read_profile_file::<WorkspaceUser>(USER_FILE, USER_VERSION) {
+        match self.read_profile_file::<WorkspaceUser>(&USER_FORMAT) {
             Ok((mut file, _)) => file.profiles.remove(&id.to_string()).unwrap_or_default(),
             Err(e) => {
                 tracing::warn!(error = %e, "could not read workspaces.toml");
@@ -350,9 +374,9 @@ impl Store {
     }
 
     pub fn save_workspace_user(&self, id: Uuid, user: &WorkspaceUser) -> Result<(), StoreError> {
-        let (mut file, _) = self.read_profile_file::<WorkspaceUser>(USER_FILE, USER_VERSION)?;
+        let (mut file, _) = self.read_profile_file::<WorkspaceUser>(&USER_FORMAT)?;
         file.profiles.insert(id.to_string(), user.clone());
-        self.write_profile_file(USER_FILE, &file)
+        self.write_profile_file(&USER_FORMAT, file)
     }
 }
 

@@ -1,0 +1,7 @@
+{
+  "name": "Kept",
+  "themes": [
+    { "name": "Kept Light", "mode": "light", "colors": { "background": "#fdfdfd", "foreground": "#101010" } },
+    { "name": "Kept Dark", "mode": "dark", "colors": { "background": "#101010", "foreground": "#fdfdfd" } }
+  ]
+}

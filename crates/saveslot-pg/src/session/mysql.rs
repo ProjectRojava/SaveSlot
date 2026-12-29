@@ -113,6 +113,7 @@ impl SessionHandle {
             tx_status,
             cancels: Default::default(),
             timing: Default::default(),
+            folder: None,
         })
     }
 }
@@ -154,6 +155,7 @@ impl SessionHandle {
             + Send
             + 'static,
     {
+        self.check_runs_statements()?;
         self.timed(
             OpKind::EngineCall,
             None,
@@ -177,8 +179,11 @@ impl SessionHandle {
         .await
     }
 
+    /// Whether a MySQL or MariaDB server is behind this session. Not for a DDL folder in one of
+    /// those dialects.
     pub(crate) fn is_mysql_family(&self) -> bool {
-        matches!(self.info().engine, EngineKind::MySql | EngineKind::MariaDb)
+        !self.is_ddl_folder()
+            && matches!(self.info().engine, EngineKind::MySql | EngineKind::MariaDb)
     }
 }
 

@@ -1,0 +1,98 @@
+# Shortcuts in the style of DataGrip 2026.3: only what differs from the SaveSlot keymap.
+
+[main-window]
+SearchEverywhere = ["shift shift"]
+# Its key is Replace.
+Reconnect = []
+
+[windows.everywhere]
+OpenSettings = ["ctrl-alt-s"]
+ShowShortcuts = ["f1"]
+
+[linux.everywhere]
+OpenSettings = ["ctrl-alt-s"]
+ShowShortcuts = ["f1"]
+
+[macos.everywhere]
+ShowShortcuts = []
+
+[windows.main-window]
+CloseTab = ["ctrl-f4"]
+Disconnect = []
+Refresh = ["ctrl-f5"]
+
+[linux.main-window]
+CloseTab = ["ctrl-f4"]
+Disconnect = []
+Refresh = ["ctrl-f5"]
+
+[macos.main-window]
+GoToObject = ["cmd-o"]
+GoToFile = ["cmd-shift-o"]
+GoToSymbol = ["cmd-alt-o"]
+ShowBookmarks = ["cmd-f3"]
+
+[windows.explorer]
+ModifyObject = ["ctrl-f6"]
+GenerateSql = ["alt-insert"]
+
+[linux.explorer]
+ModifyObject = ["ctrl-f6"]
+GenerateSql = ["alt-insert"]
+
+[macos.explorer]
+ToggleBookmark = ["f3"]
+ShowDocumentation = ["f1"]
+GenerateSql = ["cmd-n"]
+
+[sql-editor]
+MoveStatementUp = ["secondary-shift-up"]
+MoveStatementDown = ["secondary-shift-down"]
+ToggleLineComment = ["secondary-/"]
+
+[windows.sql-editor]
+SaveFileAs = []
+Explain = []
+ToggleQueryHistory = ["ctrl-alt-e"]
+ExtendSelection = ["ctrl-w"]
+ShrinkSelection = ["ctrl-shift-w"]
+
+[linux.sql-editor]
+SaveFileAs = []
+Explain = []
+ToggleQueryHistory = ["ctrl-alt-e"]
+ExtendSelection = ["ctrl-w"]
+ShrinkSelection = ["ctrl-shift-w"]
+
+[macos.sql-editor]
+ToggleBookmark = ["f3"]
+ToggleMnemonicBookmark = ["alt-f3"]
+ToggleBlockComment = ["cmd-alt-/"]
+JoinLines = ["ctrl-shift-j"]
+ShowDocumentation = ["f1"]
+TriggerCompletion = ["ctrl-space"]
+
+[windows.data-grid]
+ApplyChanges = ["ctrl-enter"]
+
+[linux.data-grid]
+ApplyChanges = ["ctrl-enter"]
+
+[macos.data-grid]
+FindNext = ["cmd-g"]
+FindPrevious = ["cmd-shift-g"]
+
+[text]
+ReplaceInText = ["secondary-r"]
+
+# Ctrl+Y deletes a line in DataGrip, which SaveSlot cannot do: Redo would be a surprise.
+[windows.text]
+Redo = ["ctrl-shift-z"]
+
+[linux.text]
+Redo = ["ctrl-shift-z"]
+
+# They would take the keys that move a statement.
+[macos.text]
+SelectToTextStart = []
+SelectToTextEnd = []

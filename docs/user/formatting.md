@@ -1,6 +1,6 @@
 # Formatting SQL
 
-SaveSlot's formatter lays queries out clause by clause and breaks long lists one item per line. It only changes whitespace and the case of words: tokens and comments are never added, removed or reordered. (The editor command arrives with the editor integration; the formatter itself is ready.)
+SaveSlot's formatter lays queries out clause by clause and breaks long lists one item per line. It only changes whitespace and the case of words: tokens and comments are never added, removed or reordered. In a console, press Ctrl/Cmd+Alt+L or the **Format SQL** button.
 
 ## What it does
 

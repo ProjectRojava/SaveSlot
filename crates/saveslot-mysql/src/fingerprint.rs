@@ -25,7 +25,8 @@ fn value(column: &str) -> String {
 
 /// `rows:hash` of the catalog rows of `from` that satisfy `filter`, where `hash` is the XOR of a
 /// 64-bit digest of each row's `columns`. Rows of a catalog table are unique, so the XOR does not
-/// cancel; the count guards against two changes that happen to.
+/// cancel; the count guards against two changes that happen to. `SHA2` because newer MySQL 9
+/// releases no longer have `MD5` and `SHA1` built in.
 fn part(from: &str, filter: &str, columns: &[&str]) -> String {
     let row = columns
         .iter()
@@ -34,7 +35,7 @@ fn part(from: &str, filter: &str, columns: &[&str]) -> String {
         .join(", ");
     format!(
         "(SELECT CONCAT(COUNT(*), ':', COALESCE(BIT_XOR(h), 0)) FROM \
-         (SELECT CAST(CONV(SUBSTRING(MD5(CONCAT_WS('|', {row})), 1, 16), 16, 10) AS UNSIGNED) AS h \
+         (SELECT CAST(CONV(SUBSTRING(SHA2(CONCAT_WS('|', {row}), 256), 1, 16), 16, 10) AS UNSIGNED) AS h \
           FROM information_schema.{from} WHERE {filter}) q)"
     )
 }
@@ -271,6 +272,8 @@ mod tests {
         for sql in [&mysql8, &mariadb, &old] {
             assert!(sql.contains("$1"));
             assert!(!sql.contains("$2"), "one parameter, the schema");
+            // Newer MySQL 9 releases have neither built in.
+            assert!(!sql.contains("MD5(") && !sql.contains("SHA1("));
         }
     }
 

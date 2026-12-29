@@ -1,0 +1,14 @@
+[[template]]
+abbreviation = "recent"
+description = "Newest rows"
+context = ["statement", "expression", "ddl"]
+body = "SELECT $COLUMNS$ FROM $TABLE$ WHERE day < $DAY$$END$"
+
+[template.variables.COLUMNS]
+default = "*"
+
+[template.variables.TABLE]
+placeholder = "table_name"
+
+[template.variables.DAY]
+expression = "date()"

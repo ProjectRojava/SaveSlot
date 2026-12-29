@@ -1,7 +1,7 @@
 # SaveSlot
 
 Native Rust database client for PostgreSQL, CockroachDB and SQLite, built on GPUI + GPUI Kit (`gpui-kit =0.12.0`). Work is planned phase by phase in `docs/phases/vX.Y/phase-N-*.md` (one folder per release; v0.1 is phases 0–8);
-design lives in `docs/design.md`; decisions in `docs/decisions/ADR-NNN-*.md` (next free number: ADR-096). User docs in `docs/user/`.
+design lives in `docs/design.md`; decisions in `docs/decisions/ADR-NNN-*.md` (next free number: ADR-109). User docs in `docs/user/`.
 
 ## Commands
 
@@ -10,7 +10,10 @@ cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace            # needs the test servers (env vars below)
 ./scripts/check-deps.sh           # enforces the dependency rules
+./scripts/trim-target.sh          # caps the size of target/
 ```
+
+Run `./scripts/trim-target.sh` after finishing each task: `target/` otherwise grows to hundreds of GB. Claude Code also runs it from a Stop hook (`.claude/settings.json`). The limit is 40 GB (`SAVESLOT_TARGET_LIMIT_GB` overrides it). Build into the default `target/`, so that one limit covers every build.
 
 Integration and UI tests read `SAVESLOT_TEST_PG_URL`, `SAVESLOT_TEST_PG_TLS_URL`, `SAVESLOT_TEST_CRDB_URL`, `SAVESLOT_TEST_CRDB_TLS_URL`, `SAVESLOT_TEST_POSTGIS_URL` (PostGIS, for the geo viewer), `SAVESLOT_TEST_SEED_URL` (the seeded PostgreSQL image, `dev/seed/README.md`), and for MySQL and MariaDB `SAVESLOT_TEST_MYSQL_URL`, `SAVESLOT_TEST_MYSQL_TLS_URL`, `SAVESLOT_TEST_MARIADB_URL` and `SAVESLOT_TEST_MARIADB_TLS_URL` (`dev/mysql/README.md`). A test whose variable is unset skips itself.
 Everything that touches the database must pass on **both** PostgreSQL and CockroachDB, on SQLite where the feature applies, and on MySQL and MariaDB wherever the feature's capability is set for them (the conformance suite runs on every engine whose server is available).
@@ -26,7 +29,12 @@ Everything that touches the database must pass on **both** PostgreSQL and Cockro
 - SaveSlot stays at **0.x** (beta). Never plan, name or promise a 1.x version (in docs, plans, ADRs, comments or UI) unless the owner explicitly says so (ADR-046); later work goes to v0.10, v0.11, ….
 - Don't mark a phase doc complete, commit or push unless asked. When asked to commit, end the message with the attribution line required by the session.
 - Every non-obvious decision (protocol, SQL strategy, safety trade-off) gets an ADR; every user-visible feature gets a page in `docs/user/`.
-- **Every change updates `CHANGELOG.md`, no exceptions**: features, fixes, behaviour changes, new dependencies, refactors, tests, docs, ADRs, spikes and phase work alike. Add or extend a line under `## [Unreleased]` in the same change (same commit), in Keep a Changelog form (`Added`, `Changed`, `Fixed`, `Removed`). Write user-visible items for users in plain language; put internal work (refactors, tests, dependencies, docs, ADRs) under a `### Internal` heading so users can skip it. Check the changelog is in the diff before saying a change is done or committing it.
+- **Every change updates `CHANGELOG.md`, no exceptions**: features, fixes, behaviour changes, new dependencies, refactors, tests, docs, ADRs, spikes and phase work alike. Add or extend a line under `## [Unreleased]` in the same change (same commit), in Keep a Changelog form (`Added`, `Changed`, `Fixed`, `Removed`). Put internal work (refactors, tests, dependencies, docs, ADRs) under a `### Internal` heading: it stays in the changelog, and the release notes leave it out. Check the changelog is in the diff before saying a change is done or committing it.
+- **Changelog entries are short and written for the end user**:
+  - One change per entry, in one or two short sentences: what is different for the user and, if it only applies there, which database or feature. Leave out the cause, the implementation and the history; those belong in the commit message or an ADR.
+  - Use everyday words and the names shown in the app. No code names, file paths, function names, error codes or phase numbers outside `### Internal`. `### Internal` entries may use them, but stay just as short.
+  - If a GitHub issue is related, end the entry with its link: `([#17](https://github.com/ProjectRojava/SaveSlot/issues/17))`. Look for one with `gh issue list --state all --search "<words>"`. If there is none, add nothing; never guess a number.
+  - Example: "MySQL: schemas load again on the newest MySQL 9 releases." Not: "The change detector hashed catalog rows with `MD5()`, which MySQL 9 no longer has, so it now uses `SHA2()`."
 
 ## 2. Rust standards
 

@@ -97,7 +97,7 @@ services:
 
   # MySQL and MariaDB test servers (Phase 16). One user, password and database `saveslot`; the root
   # password is `root` (the tests use `saveslot`). `docker compose up -d --wait mysql84 mariadb118`
-  # starts the two the pull-request CI uses; the rest are the nightly version matrix.
+  # starts the two the pull-request CI uses; the rest are the weekly version matrix.
   mysql80:
     profiles: ["mysql-matrix"]
     image: mysql:8.0
@@ -156,6 +156,15 @@ services:
     # Creating a stored function needs SUPER or this option while binary logging is on.
     command: ["--log-bin-trust-function-creators=1"]
     ports: ["33118:3306"]
+    healthcheck: *mariadb_health
+
+  mariadb123:
+    profiles: ["mysql-matrix"]
+    image: mariadb:12.3
+    environment: *mariadb_env
+    # Creating a stored function needs SUPER or this option while binary logging is on.
+    command: ["--log-bin-trust-function-creators=1"]
+    ports: ["33123:3306"]
     healthcheck: *mariadb_health
 
   # TLS-only MySQL and MariaDB (server certificate signed by dev/certs/ca.crt). Run

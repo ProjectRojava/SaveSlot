@@ -88,6 +88,8 @@ The workspace is a new layer appended after the user's config folder in `saveslo
 
 ### PL/pgSQL debugger (spike S25: not run)
 
+**Decided in v0.10 by [ADR-106](ADR-106-recorded-runs.md):** SaveSlot records a run and replays it, without the extension. What follows is kept as history.
+
 No decision for 17l. `pldbgapi` is not on the test servers and installing it needs a download. Whatever is decided later, only **pldebugger 1.11 or newer** (extension 1.2) is acceptable: older versions let any role attach to another role's debug session and run SQL as that role (CVE-2026-145349). See [spikes.md](spikes.md#s25-pldbgapi-phase-17a-not-run).
 
 ## To decide

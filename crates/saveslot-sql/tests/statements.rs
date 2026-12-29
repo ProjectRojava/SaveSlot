@@ -40,6 +40,20 @@ fn insert_forms() {
     }
 }
 
+/// Added in PostgreSQL 19.
+#[test]
+fn insert_can_return_the_row_that_was_there() {
+    for sql in [
+        "insert into t values (1) on conflict (id) do select returning *",
+        "insert into t values (1) on conflict (id) do select where t.a > 1 returning id",
+        "insert into t values (1) on conflict (id) do select for no key update where t.a > 1 returning id",
+        "insert into t values (1) on conflict on constraint t_pkey do select for share returning *",
+    ] {
+        one(sql, Pg, INSERT_STMT);
+        assert!(!parse(sql, Crdb).errors().is_empty(), "{sql}");
+    }
+}
+
 #[test]
 fn update_forms() {
     for sql in [

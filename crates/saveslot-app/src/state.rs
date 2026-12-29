@@ -51,10 +51,6 @@ impl AppState {
             .clamp(160.0, 700.0)
     }
 
-    pub fn remember_dark(&mut self, dark: bool) {
-        self.settings.state.dark_mode = Some(dark);
-    }
-
     pub fn touch_last_used(&mut self, id: Uuid) {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -94,6 +90,14 @@ impl AppState {
         }
     }
 
+    /// What quitting does, which closes no connection: save the state, stop the driver runtime
+    /// within 2 s (design §6.2), then move the local database's log into its file.
+    pub fn shut_down(&self) {
+        self.flush();
+        self.runtime.shutdown(std::time::Duration::from_secs(2));
+        self.db.checkpoint();
+    }
+
     /// Keychain entry for a profile's proxy password (derived from the profile id, so the proxy and
     /// the database passwords never overwrite each other).
     pub fn proxy_secret_id(profile_id: Uuid) -> Uuid {
@@ -103,7 +107,7 @@ impl AppState {
     /// Fill in the saved proxy password on a copy of a profile used to connect. A password typed in
     /// the form (already on the profile) wins.
     pub fn with_proxy_secret(&self, p: &mut ConnectionProfile) {
-        if p.transport.is_default() || p.proxy_password.is_some() {
+        if !p.is_networked() || p.transport.is_default() || p.proxy_password.is_some() {
             return;
         }
         let id = Self::proxy_secret_id(p.id);
@@ -139,7 +143,11 @@ impl AppState {
     }
 
     /// The remembered password for a profile: this session's first, then the keychain.
+    /// Nothing for a data source without a server: it has no password, whatever its file says.
     pub fn secret_for(&self, p: &ConnectionProfile) -> Option<Secret> {
+        if !p.is_networked() {
+            return None;
+        }
         if let Ok(Some(s)) = self.session_secrets.get(p.id) {
             return Some(s);
         }

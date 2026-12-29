@@ -100,6 +100,13 @@ impl QueryTab {
         (e.value().to_string(), e.selected_range())
     }
 
+    /// What is selected, if anything is.
+    pub fn selected_text(&self, cx: &gpui_kit::App) -> Option<String> {
+        let (text, range) = self.selection_and_text(cx);
+        let selected = text.get(range).filter(|s| !s.is_empty());
+        selected.map(str::to_string)
+    }
+
     pub fn extend_selection(&mut self, cx: &mut Context<Self>) {
         let (text, sel) = self.selection_and_text(cx);
         let Some(next) = saveslot_lang::extend_selection(&text, self.dialect(), sel.clone()) else {
@@ -196,7 +203,7 @@ impl QueryTab {
     /// Run only the subquery or `WITH` body under the caret (the nested-statement choice that
     /// Ctrl+Enter does not offer).
     pub fn run_inner_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_running() {
+        if self.is_running() || self.refuse_without_server(window, cx) {
             return;
         }
         let (text, sel) = self.selection_and_text(cx);

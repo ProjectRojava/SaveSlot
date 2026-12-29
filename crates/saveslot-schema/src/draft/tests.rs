@@ -1,5 +1,7 @@
 use saveslot_core::EngineKind;
-use saveslot_model::{ConstraintKind, Level, MySqlTableOptions, SchemaModel};
+use saveslot_model::{
+    ConstraintKind, Level, MySqlTableOptions, SchemaModel, TriggerBody, ViewBody,
+};
 
 use super::*;
 
@@ -153,6 +155,123 @@ fn what_changed_on_the_server_is_kept_when_the_edits_move_over() {
     assert!(statements[0].contains("SET NOT NULL"), "{statements:?}");
 }
 
+fn object(schema: &SchemaModel, name: &str, kind: ObjectKind, body: Body) -> Object {
+    let id = ObjectId::path([schema.name.as_str(), name]);
+    let mut object = Object::named(id, name, kind, Level::Sources);
+    object.body = body;
+    object
+}
+
+fn view(definition: &str) -> Body {
+    Body::View(ViewBody {
+        definition: Some(definition.into()),
+        ..ViewBody::default()
+    })
+}
+
+fn trigger(table: &str) -> Body {
+    Body::Trigger(TriggerBody {
+        table: ("s".into(), table.into()),
+        definition: Some("SELECT 1".into()),
+        ..TriggerBody::default()
+    })
+}
+
+/// Like `with_table`, with a second table `other`, which has a foreign key to `t` if `linked`.
+fn with_other(engine: EngineKind, linked: bool) -> SchemaModel {
+    let mut schema = with_table(engine);
+    let mut other = schema.objects[0].clone();
+    other.meta.id = ObjectId::path([schema.name.as_str(), "other"]);
+    other.meta.name = "other".into();
+    let Body::Table(t) = &mut other.body else {
+        panic!("a table");
+    };
+    t.indexes.clear();
+    t.constraints.clear();
+    if linked {
+        let mut key = new_constraint(ConstraintKind::ForeignKey);
+        key.name = "other_t".into();
+        key.columns = vec!["id".into()];
+        key.foreign = Some(ForeignRef {
+            schema: schema.name.clone(),
+            table: "t".into(),
+            columns: vec!["id".into()],
+            on_update: "NO ACTION".into(),
+            on_delete: "NO ACTION".into(),
+            match_full: false,
+        });
+        t.constraints.push(key);
+    }
+    schema.objects.push(other);
+    schema
+}
+
+fn widen_other(schema: &mut SchemaModel) {
+    let Body::Table(t) = &mut schema.objects[1].body else {
+        panic!("a table");
+    };
+    t.columns[1].type_name = "text".into();
+}
+
+/// These engines are read as a whole schema, so the form sees every table of it.
+const WHOLE_SCHEMA: [EngineKind; 3] = [EngineKind::Sqlite, EngineKind::MySql, EngineKind::MariaDb];
+
+#[test]
+fn a_change_to_something_the_table_has_nothing_to_do_with_is_not_a_change_of_the_table() {
+    for engine in WHOLE_SCHEMA {
+        let base = with_other(engine, false);
+        let form = TableDraft::modify(engine, "db", base.clone(), "t").expect("a table");
+        let mut fresh = base.clone();
+        widen_other(&mut fresh);
+        let more = [
+            object(
+                &base,
+                "v_other",
+                ObjectKind::View,
+                view("SELECT id FROM other"),
+            ),
+            object(&base, "tr_other", ObjectKind::Trigger, trigger("other")),
+        ];
+        fresh.objects.extend(more);
+        let changes = form.changed_on_server(&fresh).expect("compared");
+        assert_eq!(changes, Vec::<String>::new(), "{engine:?}");
+        // The other table dropped altogether.
+        let changes = form
+            .changed_on_server(&with_table(engine))
+            .expect("compared");
+        assert_eq!(changes, Vec::<String>::new(), "{engine:?}");
+    }
+}
+
+#[test]
+fn a_change_to_what_depends_on_the_table_is_still_a_change() {
+    for engine in WHOLE_SCHEMA {
+        let mut base = with_other(engine, true);
+        let views = [
+            object(&base, "v1", ObjectKind::View, view("SELECT id FROM t")),
+            object(&base, "v2", ObjectKind::View, view("SELECT id FROM v1")),
+        ];
+        base.objects.extend(views);
+        let form = TableDraft::modify(engine, "db", base.clone(), "t").expect("a table");
+        let changed = |edit: &dyn Fn(&mut SchemaModel)| {
+            let mut fresh = base.clone();
+            edit(&mut fresh);
+            !form.changed_on_server(&fresh).expect("compared").is_empty()
+        };
+        assert!(!changed(&|_| {}), "{engine:?}: nothing changed");
+        assert!(changed(&widen_other), "{engine:?}: its foreign key");
+        let over = |s: &mut SchemaModel| s.objects[3].body = view("SELECT id + 1 AS id FROM v1");
+        assert!(changed(&over), "{engine:?}: a view over a view of it");
+        let fires = |s: &mut SchemaModel| {
+            let new = object(s, "tr", ObjectKind::Trigger, trigger("t"));
+            s.objects.push(new);
+        };
+        assert!(changed(&fires), "{engine:?}: a trigger on it");
+        let unlinked = |s: &mut SchemaModel| *s = with_other(engine, false);
+        assert!(changed(&unlinked), "{engine:?}: the foreign key is gone");
+    }
+}
+
 #[test]
 fn names_that_are_still_taken_are_refused() {
     let mut draft = modify(EngineKind::Postgres);
@@ -229,6 +348,23 @@ fn a_server_without_rename_column_renames_with_change() {
             "{statements:?}"
         );
     }
+}
+
+#[test]
+fn the_form_says_when_the_server_cannot_change_an_indexed_column() {
+    let engine = EngineKind::Cockroach;
+    let mut draft = modify(engine);
+    draft
+        .constraints
+        .retain(|c| c.kind != ConstraintKind::Check);
+    draft.columns[1].column.type_name = "text".into();
+    assert!(draft.statements().is_ok(), "a newer server");
+    let older = engine
+        .capabilities()
+        .without(Capabilities::RETYPE_INDEXED_COLUMN);
+    draft.set_capabilities(older);
+    let error = draft.statements().expect_err("an older one").to_string();
+    assert!(error.contains("qty"), "{error}");
 }
 
 #[test]
@@ -375,4 +511,151 @@ fn a_check_that_is_removed_in_the_same_change_as_a_rename_is_not_added_again() {
         assert_eq!(statements.len(), 2, "{engine:?}: {statements:?}");
         assert!(statements[0].contains("`t_pos`") && statements[1].contains("RENAME COLUMN"));
     }
+}
+
+/// The form of the SQLite table `t` that `sql` creates.
+fn sqlite_form(sql: &str) -> TableDraft {
+    let file = crate::DdlFile {
+        name: "t.sql".into(),
+        text: sql.to_owned(),
+    };
+    let read = crate::read_ddl(EngineKind::Sqlite, "db", None, &[file]);
+    assert_eq!(read.reports, []);
+    let schema = read.model.schemas.into_iter().next().expect("a schema");
+    TableDraft::modify(EngineKind::Sqlite, "db", schema, "t").expect("a table")
+}
+
+#[test]
+fn a_sqlite_key_without_not_null_stays_so_until_it_is_asked_for() {
+    for key in ["TEXT", "INTEGER", "INT"] {
+        let form = sqlite_form(&format!("CREATE TABLE t (a {key} PRIMARY KEY, b TEXT);"));
+        assert_eq!(sql(&form), Vec::<String>::new(), "{key}");
+        // The rowid is never NULL.
+        assert_eq!(form.key_takes_null(&form.columns[0]), key != "INTEGER");
+        assert!(!form.key_takes_null(&form.columns[1]));
+    }
+    let mut form = sqlite_form("CREATE TABLE t (a TEXT PRIMARY KEY, b TEXT);");
+    form.columns[1].column.default = Some("'x'".into());
+    assert!(
+        !sql(&form).concat().contains("NOT NULL"),
+        "{:?}",
+        sql(&form)
+    );
+    form.columns[0].column.nullable = false;
+    let statements = form.statements().expect("valid");
+    assert!(statements.iter().any(|s| s.sql.contains("NOT NULL")));
+    assert!(statements.iter().any(|s| {
+        let why = s.destructive.as_deref().unwrap_or_default();
+        why.contains("fails if it holds NULLs")
+    }));
+}
+
+#[test]
+fn a_sqlite_key_that_stops_being_the_rowid_is_given_not_null() {
+    let mut form = sqlite_form("CREATE TABLE t (a INTEGER PRIMARY KEY, b TEXT);");
+    form.columns[0].column.type_name = "TEXT".into();
+    let changed = form.edited().expect("valid");
+    assert!(!changed.takes_null(&changed.columns[0]));
+    // So is a column that joins the key, as before.
+    let mut form = sqlite_form("CREATE TABLE t (a INTEGER PRIMARY KEY, b TEXT);");
+    form.toggle_primary_key("b");
+    let changed = form.edited().expect("valid");
+    assert!(changed.columns.iter().all(|c| !changed.takes_null(c)));
+}
+
+#[test]
+fn renaming_a_descending_integer_key_only_renames_it() {
+    let text = "CREATE TABLE t (a INTEGER PRIMARY KEY DESC, b TEXT);";
+    let mut form = sqlite_form(text);
+    form.rename_column(0, "z");
+    assert_eq!(
+        sql(&form),
+        ["ALTER TABLE \"main\".\"t\" RENAME COLUMN \"a\" TO \"z\""]
+    );
+    // With another change the rebuild still writes the key as it is.
+    form.columns[1].column.default = Some("'x'".into());
+    let statements = sql(&form).join(";\n");
+    assert!(
+        statements.contains("\"z\" INTEGER PRIMARY KEY DESC"),
+        "{statements}"
+    );
+}
+
+#[test]
+fn renaming_a_key_column_keeps_the_index_behind_the_key() {
+    let shape = |i: &mut Index| {
+        i.keys[0].descending = true;
+        i.include = vec!["id".into()];
+        i.hash_buckets = Some(4);
+    };
+    for engine in [
+        EngineKind::Postgres,
+        EngineKind::Cockroach,
+        EngineKind::MySql,
+        EngineKind::MariaDb,
+    ] {
+        let mut schema = if engine.is_mysql_family() {
+            mysql_schema(engine)
+        } else {
+            with_table(engine)
+        };
+        for o in &mut schema.objects {
+            if let Body::Table(t) = &mut o.body {
+                let mut unique = new_constraint(ConstraintKind::Unique);
+                unique.name = "t_qty_key".into();
+                unique.columns = vec!["qty".into()];
+                t.constraints.push(unique);
+                let mut index = new_index();
+                index.name = "t_qty_key".into();
+                index.unique = true;
+                index.keys = vec![IndexKey {
+                    expr: "qty".into(),
+                    ..IndexKey::default()
+                }];
+                t.indexes.push(index);
+                t.indexes.iter_mut().filter(|i| i.unique).for_each(shape);
+            }
+        }
+        let mut form = TableDraft::modify(engine, "db", schema, "t").expect("a table");
+        form.rename_column(0, "key");
+        form.rename_column(1, "amount");
+        let body = form.edited().expect("valid");
+        for (name, column) in [("t_qty_key", "amount"), ("", "key")] {
+            let index = body
+                .indexes
+                .iter()
+                .find(|i| i.unique && (i.name == name || name.is_empty() && i.primary))
+                .expect("the index of the key");
+            assert_eq!(index.keys[0].expr, column, "{engine:?}");
+            assert!(index.keys[0].descending, "{engine:?}");
+            assert_eq!(index.include, ["key"], "{engine:?}");
+            assert_eq!(index.hash_buckets, Some(4), "{engine:?}");
+        }
+        let statements = sql(&form);
+        assert!(
+            statements.iter().all(|s| s.contains(" RENAME COLUMN ")) && statements.len() == 2,
+            "{engine:?}: {statements:?}"
+        );
+    }
+}
+
+#[test]
+fn a_sqlite_table_built_again_keeps_a_trigger_that_writes_its_name_in_another_case() {
+    let engine = EngineKind::Sqlite;
+    let mut base = with_table(engine);
+    let mut body = trigger("T");
+    if let Body::Trigger(t) = &mut body {
+        t.table.0 = base.name.clone();
+        t.definition = Some("CREATE TRIGGER tr AFTER INSERT ON T BEGIN SELECT 1; END".into());
+    }
+    let new = object(&base, "tr", ObjectKind::Trigger, body);
+    base.objects.push(new);
+    let mut form = TableDraft::modify(engine, "db", base, "t").expect("a table");
+    assert_eq!(sql(&form), Vec::<String>::new());
+    form.columns[1].column.nullable = false;
+    let script = sql(&form);
+    assert!(
+        script.iter().any(|s| s.starts_with("CREATE TRIGGER tr")),
+        "{script:#?}"
+    );
 }

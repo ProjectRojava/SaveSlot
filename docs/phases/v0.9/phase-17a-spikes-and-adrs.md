@@ -22,7 +22,7 @@ Settle what a workspace is on disk and in code, whether `gix` can drive read-onl
   - **Consoles and files:** how an open `.sql` file differs from a console draft (saved to disk on save, not to `saveslot.db`; drafts stay as today when no workspace is open), and what "no workspace" mode keeps.
   - **Where code lives:** workspace format, secret check and mapping resolution pure in `saveslot-core` or `saveslot-store`; file watching and the index off the UI thread in the store; the new dependencies (`notify`, `gix`) named with their pinned versions.
 - [ ] **Spike S24: `gix`.** Read-only status (index vs worktree vs HEAD), the blob at HEAD for a path (for diffs), ignore rules, the current branch name; time for status on a 10k-file repository, cold and warm, with the budget the ADR then sets; no `git` process. Records the feature set and pinned version, or the fallback if it fails.
-- [ ] **Spike S25 (stretch): `pldbgapi`.** Drive a PL/pgSQL debug session through the extension's functions with a target session and a proxy session: breakpoints, step over/into/out, continue, variables, stack, abort. Which PostgreSQL versions and managed services ship the extension. A go/no-go for 17l in v0.9, recorded in `docs/decisions/spikes.md`.
+- [ ] **Spike S25 (stretch): `pldbgapi`.** Not run in v0.9; moved to v0.10 with [17l](../v0.10/phase-17l-plpgsql-debugger.md). Drive a PL/pgSQL debug session through the extension's functions with a target session and a proxy session: breakpoints, step over/into/out, continue, variables, stack, abort. Which PostgreSQL versions and managed services ship the extension. A go/no-go for 17l in v0.9, recorded in `docs/decisions/spikes.md`.
 
 ## Tests
 

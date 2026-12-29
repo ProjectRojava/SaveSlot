@@ -14,7 +14,7 @@ Until now only GPUI Kit had an upgrade rule (ADR-002). Other crates changed only
 4. **Exact pins move only on need**: a fix, a feature or an advisory, with the release notes read. The Parquet/Arrow crates move together. Lifting or changing a pin's reason updates the ADR that set it.
 5. **GPUI Kit** keeps ADR-002's rule (at most one upgrade per phase, own PR). An upgrade also re-applies or drops the vendored `gpui-component` patch (ADR-013), re-measures the MSRV (ADR-004), checks whether the `chrono` advisory ignore in `deny.toml` can go, and is looked at in a real window: UI tests prove wiring, not rendering or input.
 6. **Toolchain**: `rust-toolchain.toml` tracks stable. The MSRV is raised only when a dependency needs it, and ADR-004 records the new floor and why.
-7. **Every update PR** runs fmt, clippy (`-D warnings`), the full test suite with the PostgreSQL, CockroachDB and SQLite servers (async and UI suites twice), `cargo deny check` and `./scripts/check-deps.sh`; driver or TLS bumps also run the nightly slow tests. It reviews the `Cargo.lock` diff for crates that were not there before, regenerates `THIRD-PARTY-NOTICES.md` (`python3 scripts/gen-notices.py`) and adds an `### Internal` line to `CHANGELOG.md`.
+7. **Every update PR** runs fmt, clippy (`-D warnings`), the full test suite with the PostgreSQL, CockroachDB and SQLite servers (async and UI suites twice), `cargo deny check` and `./scripts/check-deps.sh`; driver or TLS bumps also run the weekly slow tests. It reviews the `Cargo.lock` diff for crates that were not there before, regenerates `THIRD-PARTY-NOTICES.md` (`python3 scripts/gen-notices.py`) and adds an `### Internal` line to `CHANGELOG.md`.
 
 ## Consequences
 

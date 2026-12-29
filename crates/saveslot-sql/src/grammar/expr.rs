@@ -721,6 +721,15 @@ fn func_call(p: &mut Parser<'_>, name: CompletedMarker, word: &str) -> Completed
         expect_close(p);
         f.complete(p, FILTER_CLAUSE);
     }
+    let treats_nulls = match p.dialect() {
+        Dialect::Postgres => p.at_keyword("ignore") || p.at_keyword("respect"),
+        Dialect::MySql(_) => !p.mariadb() && p.at_keyword("respect"),
+        Dialect::CockroachDb | Dialect::Sqlite => false,
+    };
+    if treats_nulls && p.nth_is_keyword(1, "nulls") {
+        p.bump();
+        p.bump();
+    }
     if p.at_keyword("over") {
         select::over_clause(p);
     }

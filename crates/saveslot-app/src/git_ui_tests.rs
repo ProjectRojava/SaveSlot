@@ -9,7 +9,7 @@ use gpui_kit::TestAppContext;
 use saveslot_core::text_diff::LineChange;
 use saveslot_store::GitState;
 
-use crate::actions::DiffWithHead;
+use crate::actions::CompareWithHead;
 use crate::files_ui_tests::files_app;
 use crate::ui_tests::wait_for;
 
@@ -108,7 +108,7 @@ fn diff_with_head_opens(cx: &mut TestAppContext) {
         q.read_with(cx, |q, _| q.head_for_test().is_some())
     });
     assert!(!f.dialog(cx));
-    cx.dispatch_action(f.window, DiffWithHead);
+    cx.dispatch_action(f.window, CompareWithHead);
     cx.run_until_parked();
     assert!(f.dialog(cx));
 }

@@ -19,6 +19,7 @@ use crate::analysis::{Analysis, FileContext};
 use crate::cursor::significant_tokens;
 use crate::literal::{Unescaped, unescape};
 use crate::scope::{RefKind, Resolved};
+use saveslot_core::recording::StepKind;
 
 /// Where a variable comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +34,8 @@ pub(crate) enum VarKind {
 pub(crate) struct Var {
     /// Lower-cased.
     pub name: String,
+    /// The name as the server knows it: folded unless it is quoted.
+    pub exact: String,
     /// Where it is declared in the file; empty for the specials.
     pub decl: Range<usize>,
     pub kind: VarKind,
@@ -69,14 +72,40 @@ pub(crate) struct Parsed {
     pub uses: Vec<(Range<usize>, usize)>,
     /// The variables in reach from a place of the body text on, for completion.
     pub visible: Vec<(usize, Vec<usize>)>,
+    /// The statements in the order they are written, and the final `END` (Phase 17l).
+    pub steps: Vec<StepPlace>,
+    /// Places of the body text where a statement starts that this reader does not know.
+    pub unknown: Vec<usize>,
+    /// `COMMIT` and `ROLLBACK`, in the body text.
+    pub ends_transaction: Vec<usize>,
+}
+
+/// Where a run can be watched, in the body text.
+#[derive(Debug, Clone)]
+pub(crate) struct StepPlace {
+    pub range: Range<usize>,
+    /// Where a statement put in front of it runs just before it. The end of a body with handlers
+    /// has one place for each way there.
+    pub before: Vec<usize>,
+    /// Indexes into `vars`, outermost scope first.
+    pub visible: Vec<usize>,
+    pub kind: StepKind,
 }
 
 /// A function or `DO` block with the text of its body.
 pub(crate) struct Body {
     pub value: Unescaped,
+    /// The body's literal in the file, with its quotes.
+    pub literal: Range<usize>,
     pub params: Vec<(String, Range<usize>)>,
+    /// Which parameter of the list, from 1, each of `params` is.
+    pub positions: Vec<usize>,
+    /// The parameters without a name.
+    pub unnamed: Vec<usize>,
     /// `RETURNS trigger`, so `NEW`, `OLD` and `TG_*` exist.
     pub trigger: bool,
+    /// `RETURNS event_trigger`: `trigger` is set as well.
+    pub event_trigger: bool,
     /// Names of the columns of `RETURNS TABLE (…)`, which are variables too.
     pub out_columns: Vec<(String, Range<usize>)>,
     /// The function's own name, which qualifies its parameters (`f.x`).
@@ -115,16 +144,29 @@ pub(crate) fn bodies(a: &Analysis, stmt: &SyntaxNode) -> Vec<Body> {
     let language = tokens
         .windows(2)
         .find(|w| w[0].kind() == SyntaxKind::WORD && w[0].text().eq_ignore_ascii_case("language"))
-        .map(|w| w[1].text().to_ascii_lowercase());
+        .map(|w| w[1].text().trim_matches(['\'', '"']).to_ascii_lowercase());
     match (&language, is_do) {
         (Some(l), _) if l != "plpgsql" => return Vec::new(),
         (None, false) => return Vec::new(),
         _ => {}
     }
-    let Some(body_token) = tokens
-        .iter()
-        .find(|t| matches!(t.kind(), SyntaxKind::STRING | SyntaxKind::DOLLAR_STRING))
-    else {
+    let is_string = |t: &saveslot_sql::SyntaxToken| {
+        matches!(t.kind(), SyntaxKind::STRING | SyntaxKind::DOLLAR_STRING)
+    };
+    // A default or a `SET` may have a string of its own: the body stands after `AS`.
+    let body_token = if is_do {
+        tokens.iter().find(|t| is_string(t))
+    } else {
+        tokens
+            .windows(2)
+            .find(|w| {
+                w[0].kind() == SyntaxKind::WORD
+                    && w[0].text().eq_ignore_ascii_case("as")
+                    && is_string(&w[1])
+            })
+            .map(|w| &w[1])
+    };
+    let Some(body_token) = body_token else {
         return Vec::new();
     };
     let r = token_range(body_token);
@@ -135,8 +177,11 @@ pub(crate) fn bodies(a: &Analysis, stmt: &SyntaxNode) -> Vec<Body> {
         return Vec::new();
     };
     let mut params = Vec::new();
+    let mut positions = Vec::new();
+    let mut unnamed = Vec::new();
     let mut out_columns = Vec::new();
     let mut trigger = false;
+    let mut event_trigger = false;
     let mut name = None;
     if is_create {
         name = stmt
@@ -149,18 +194,23 @@ pub(crate) fn bodies(a: &Analysis, stmt: &SyntaxNode) -> Vec<Body> {
                     .last()
             })
             .map(|t| saveslot_sql::ast::ident_text(&t).to_lowercase());
-        trigger = tokens.windows(2).any(|w| {
-            w[0].text().eq_ignore_ascii_case("returns")
-                && matches!(
-                    w[1].text().to_ascii_lowercase().as_str(),
-                    "trigger" | "event_trigger"
-                )
-        });
-        let parens = list_items(&tokens, 0);
-        params = parens
-            .into_iter()
-            .filter_map(|item| parameter_name(&item))
-            .collect();
+        let returns = |what: &str| {
+            tokens.windows(2).any(|w| {
+                w[0].text().eq_ignore_ascii_case("returns")
+                    && w[1].text().eq_ignore_ascii_case(what)
+            })
+        };
+        event_trigger = returns("event_trigger");
+        trigger = event_trigger || returns("trigger");
+        for (i, item) in list_items(&tokens, 0).iter().enumerate() {
+            match parameter_name(item) {
+                Some(p) => {
+                    params.push(p);
+                    positions.push(i + 1);
+                }
+                None => unnamed.push(i + 1),
+            }
+        }
         if let Some(i) = tokens.windows(2).position(|w| {
             w[0].text().eq_ignore_ascii_case("returns") && w[1].text().eq_ignore_ascii_case("table")
         }) {
@@ -172,8 +222,12 @@ pub(crate) fn bodies(a: &Analysis, stmt: &SyntaxNode) -> Vec<Body> {
     }
     vec![Body {
         value,
+        literal: r,
         params,
+        positions,
+        unnamed,
         trigger,
+        event_trigger,
         out_columns,
         name,
     }]
@@ -223,22 +277,31 @@ fn list_items(tokens: &[saveslot_sql::SyntaxToken], from: usize) -> Vec<Item> {
 
 /// `[IN|OUT|INOUT|VARIADIC] name type [DEFAULT …]` → the name. A lone type has no name.
 fn parameter_name(item: &Item) -> Option<(String, Range<usize>)> {
-    let mut words = item
+    let is_ident = |t: &saveslot_sql::SyntaxToken| {
+        matches!(t.kind(), SyntaxKind::WORD | SyntaxKind::QUOTED_IDENT)
+    };
+    let is_word = |t: &saveslot_sql::SyntaxToken, words: &[&str]| {
+        t.kind() == SyntaxKind::WORD && words.contains(&t.text().to_ascii_lowercase().as_str())
+    };
+    // `IN OUT` is a mode too.
+    let mut rest = item
         .iter()
-        .filter(|t| matches!(t.kind(), SyntaxKind::WORD | SyntaxKind::QUOTED_IDENT));
-    let mut first = words.next()?;
-    if matches!(
-        first.text().to_ascii_lowercase().as_str(),
-        "in" | "out" | "inout" | "variadic"
-    ) {
-        first = words.next()?;
-    }
-    // A name needs a type after it.
-    words.next()?;
-    if matches!(
-        first.text().to_ascii_lowercase().as_str(),
-        "double" | "character" | "timestamp" | "time" | "bit" | "national" | "interval"
-    ) && first.kind() == SyntaxKind::WORD
+        .skip_while(|t| is_word(t, &["in", "out", "inout", "variadic"]));
+    let first = rest.next().filter(|t| is_ident(t))?;
+    // A name needs a type after it: not a dot, a size or a default, and not the rest of the type.
+    let next = rest.next().filter(|t| is_ident(t))?;
+    if is_word(next, &["default", "array", "varying", "precision"])
+        || is_word(
+            first,
+            &[
+                "character",
+                "timestamp",
+                "time",
+                "bit",
+                "national",
+                "interval",
+            ],
+        )
     {
         return None;
     }
@@ -276,6 +339,28 @@ struct P<'a> {
     scopes: Vec<Vec<usize>>,
     labels: Vec<String>,
     depth: usize,
+    /// The next block is the body's own.
+    outermost: bool,
+    /// Where the label of the next statement starts.
+    label_at: Option<usize>,
+    /// In a handler of the body's own block.
+    in_handler: bool,
+}
+
+/// The words an SQL statement can start with in a body. Anything else is not guessed at.
+const SQL_STARTS: &[&str] = &[
+    "select", "with", "values", "table", "insert", "update", "delete", "merge", "truncate", "call",
+    "copy", "do", "create", "alter", "drop", "comment", "grant", "revoke", "set", "reset", "show",
+    "lock", "analyze", "explain", "refresh", "reindex", "cluster", "notify", "listen", "unlisten",
+    "security", "import",
+];
+
+/// `name` as the server folds it.
+pub(crate) fn exact_name(written: &str) -> String {
+    match written.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        Some(quoted) => quoted.replace("\"\"", "\""),
+        None => written.to_ascii_lowercase(),
+    }
 }
 
 const MAX_DEPTH: usize = 100;
@@ -305,12 +390,13 @@ pub(crate) fn parse(a: &Analysis, body: &Body) -> Parsed {
         scopes: vec![Vec::new()],
         labels,
         depth: 0,
+        outermost: true,
+        label_at: None,
+        in_handler: false,
     };
-    for (name, range) in &body.params {
-        p.declare(name, range.clone(), VarKind::Param);
-    }
-    for (name, range) in &body.out_columns {
-        p.declare(name, range.clone(), VarKind::Param);
+    for (name, range) in body.params.iter().chain(&body.out_columns) {
+        let written = a.text().get(range.clone()).unwrap_or(name);
+        p.declare(written, range.clone(), VarKind::Param);
     }
     // `$1`, `$2`, … name the parameters by position.
     for special in ["found", "sqlstate", "sqlerrm"] {
@@ -345,6 +431,7 @@ impl P<'_> {
         let at = self.out.vars.len();
         self.out.vars.push(Var {
             name: name.to_owned(),
+            exact: name.to_owned(),
             decl: 0..0,
             kind: VarKind::Special,
             used: true,
@@ -354,10 +441,12 @@ impl P<'_> {
         }
     }
 
-    fn declare(&mut self, name: &str, decl: Range<usize>, kind: VarKind) -> usize {
+    /// `written`: the name with its quotes.
+    fn declare(&mut self, written: &str, decl: Range<usize>, kind: VarKind) -> usize {
         let at = self.out.vars.len();
         self.out.vars.push(Var {
-            name: name.to_lowercase(),
+            name: written.trim_matches('"').to_lowercase(),
+            exact: exact_name(written),
             decl,
             kind,
             used: false,
@@ -711,6 +800,7 @@ impl P<'_> {
             );
             return;
         }
+        self.options();
         if self.is_punct("<<") {
             self.label();
         }
@@ -725,6 +815,18 @@ impl P<'_> {
                 r,
                 "Text after the final END is not allowed.",
             );
+        }
+    }
+
+    /// `#variable_conflict use_column` and its like: a `#`, a name and a value.
+    fn options(&mut self) {
+        while self.is_punct("#") {
+            self.i += 1;
+            for _ in 0..2 {
+                if self.peek().is_some_and(|t| t.kind == TokenKind::Word) {
+                    self.keyword();
+                }
+            }
         }
     }
 
@@ -747,6 +849,7 @@ impl P<'_> {
     }
 
     fn block(&mut self) {
+        let outermost = std::mem::take(&mut self.outermost);
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             self.depth -= 1;
@@ -774,8 +877,16 @@ impl P<'_> {
             self.mark_visible(at);
         }
         self.statements(&["end", "exception"]);
+        let ran_before_the_end = !self.out.steps.is_empty();
+        let mut ends: Vec<usize> = self.peek().map(|t| t.range.start).into_iter().collect();
         if self.eat_word("exception") {
+            self.in_handler |= outermost;
+            let mut handlers = 0;
             while self.is_word("when") {
+                if handlers > 0 {
+                    ends.extend(self.peek().map(|t| t.range.start));
+                }
+                handlers += 1;
                 self.keyword();
                 let cond = self.scan_until(&["then"]);
                 for j in cond {
@@ -785,6 +896,15 @@ impl P<'_> {
                 self.expect_word("then");
                 self.statements(&["when", "end"]);
             }
+            ends.extend(self.peek().map(|t| t.range.start));
+        }
+        if let Some(end) = self.peek().filter(|_| outermost) {
+            let range = end.range.clone();
+            let kind = match ran_before_the_end {
+                true => StepKind::End,
+                false => StepKind::First,
+            };
+            self.step(range, ends, kind);
         }
         let close = self.peek().map(|t| t.range.end).unwrap_or(self.text.len());
         if self.expect_word("end") {
@@ -826,7 +946,6 @@ impl P<'_> {
                 self.skip_statement();
                 continue;
             }
-            let name = t.text.trim_matches('"').to_lowercase();
             self.i += 1;
             // `name CURSOR [(args)] FOR query;`, `name ALIAS FOR x;`, `name [CONSTANT] type [:= expr];`
             let rest = self.scan_until(&[]);
@@ -858,7 +977,7 @@ impl P<'_> {
                     self.chunk(from..rest.end, Chunk::Expr);
                 }
             }
-            self.declare(&name, decl, VarKind::Local);
+            self.declare(&t.text, decl, VarKind::Local);
             self.eat_semicolon();
         }
     }
@@ -876,6 +995,16 @@ impl P<'_> {
                 self.i += 1;
             }
         }
+    }
+
+    fn step(&mut self, range: Range<usize>, before: Vec<usize>, kind: StepKind) {
+        let visible = self.scopes.iter().flatten().copied().collect();
+        self.out.steps.push(StepPlace {
+            range,
+            before,
+            visible,
+            kind,
+        });
     }
 
     fn mark_visible(&mut self, at: usize) {
@@ -909,9 +1038,30 @@ impl P<'_> {
             return;
         }
         if self.is_punct("<<") {
+            self.label_at.get_or_insert(first.range.start);
             self.label();
             return;
         }
+        let start = self.label_at.take().unwrap_or(first.range.start);
+        let at = self.out.steps.len();
+        let kind = match at {
+            0 if !self.in_handler => StepKind::First,
+            _ => StepKind::Statement,
+        };
+        self.step(start..first.range.end, vec![start], kind);
+        self.known_statement(&first);
+        // The statement's end is known only now; those inside it came after it.
+        let end = self
+            .i
+            .checked_sub(1)
+            .and_then(|i| self.toks.get(i))
+            .map_or(first.range.end, |t| t.range.end);
+        if let Some(step) = self.out.steps.get_mut(at) {
+            step.range.end = end.max(first.range.end);
+        }
+    }
+
+    fn known_statement(&mut self, first: &Tk) {
         let w = first.text.as_str();
         if first.kind != TokenKind::Word {
             return self.generic();
@@ -1036,6 +1186,7 @@ impl P<'_> {
                 self.eat_semicolon();
             }
             "commit" | "rollback" => {
+                self.out.ends_transaction.push(first.range.start);
                 self.keyword();
                 let _ = self.scan_until(&[]);
                 self.eat_semicolon();
@@ -1096,6 +1247,16 @@ impl P<'_> {
                     self.issue(Problem::Syntax, at, "A statement is expected here.");
                     self.i += 1;
                     return;
+                }
+                let known = toks.first().is_some_and(|t| {
+                    t.kind == TokenKind::Word && SQL_STARTS.contains(&t.text.as_str())
+                });
+                // A body of statements inside the statement: its end is not at the first `;`.
+                let atomic = toks
+                    .windows(2)
+                    .any(|w| w[0].text == "begin" && w[1].text == "atomic");
+                if let Some(t) = toks.first().filter(|_| !known || atomic) {
+                    self.out.unknown.push(t.range.start);
                 }
                 self.chunk(head, Chunk::Sql);
             }
@@ -1194,11 +1355,7 @@ impl P<'_> {
         self.scopes.push(Vec::new());
         for n in &names {
             let decl = self.file(n.range.clone());
-            self.declare(
-                &n.text.trim_matches('"').to_lowercase(),
-                decl,
-                VarKind::Loop,
-            );
+            self.declare(&n.text, decl, VarKind::Loop);
         }
         let header_start = self.i;
         let header = self.scan_until(&["loop"]);
@@ -1288,11 +1445,7 @@ impl P<'_> {
         self.i += 1;
         self.scopes.push(Vec::new());
         let decl = self.file(var.range.clone());
-        self.declare(
-            &var.text.trim_matches('"').to_lowercase(),
-            decl,
-            VarKind::Loop,
-        );
+        self.declare(&var.text, decl, VarKind::Loop);
         let head = self.scan_until(&["loop"]);
         let array = head
             .clone()

@@ -1,5 +1,6 @@
 //! Formatter fixtures, style matrix and invariants.
 
+use crate::invariants::check_format;
 use proptest::prelude::*;
 use saveslot_sql::{Dialect, parse};
 
@@ -38,6 +39,8 @@ const FIXTURES: &[&str] = &[
     "select * from generate_series(1, 10) as g(n) where g.n % 2 = 0",
     "insert into t (a, b) values (1, 'x'), (2, 'y') returning *",
     "insert into t select * from u on conflict do nothing",
+    "insert into t values (1) on conflict (a) do select for update where t.b > 1 returning *",
+    "select lag(a) ignore nulls over (order by b) from t",
     "insert into t default values",
     "update t set a = a + 1, b = default where id = 1 returning id",
     "update t set (a, b) = (1, 2) from u where t.id = u.id",
@@ -625,10 +628,50 @@ fn sqlite_text_the_fuzzer_found_keeps_its_tokens_and_formats_once() {
 
 /// Each run used to add another empty line after a `WITH` that has no statement yet.
 #[test]
-fn an_unfinished_with_clause_does_not_grow() {
-    for sql in ["with,W", "with(z;", "with a as (select 1);", "with,W;1/"] {
+fn an_unfinished_statement_does_not_grow() {
+    for sql in [
+        "with,W",
+        "with(z;",
+        "with a as (select 1);",
+        "with,W;1/",
+        "create view as select from,;",
+        "select a,;",
+        "update t set a = 1,;",
+    ] {
         let once = fmt(sql);
         assert_eq!(once, once.trim_end(), "{sql}");
         assert_eq!(fmt(&once), once, "{sql}");
+    }
+}
+
+/// In MySQL `--` starts a comment only before a space, so these minus signs are operators until a
+/// space comes after them.
+#[test]
+fn minus_signs_in_front_of_a_comment_do_not_become_one() {
+    let dialect = Dialect::MySql(saveslot_sql::MySqlSyntax::default());
+    for sql in ["select 5 ---- note\n+ 3", "select 1----", "----"] {
+        check_format(sql, dialect, &FormatStyle::default()).unwrap();
+    }
+}
+
+#[test]
+fn a_comment_behind_a_comma_or_bracket_stays_on_its_line() {
+    for (sql, want) in [
+        (
+            "create table t (a int, -- the id\nb int -- last\n)",
+            "CREATE TABLE t (\n    a int, -- the id\n    b int -- last\n)",
+        ),
+        (
+            "create table t ( -- things\na int, /* the id */\nb int, /* next */ c int)",
+            "CREATE TABLE t ( -- things\n    a int, /* the id */\n    b int,\n    /* next */ c int\n)",
+        ),
+        (
+            "with a as (select 1), -- one\nb as (select 2) select * from a, b",
+            "WITH a AS (\n    SELECT 1\n), -- one\nb AS (\n    SELECT 2\n)\nSELECT *\nFROM a, b",
+        ),
+    ] {
+        let once = fmt(sql);
+        assert_eq!(once, want);
+        assert_eq!(fmt(&once), once);
     }
 }

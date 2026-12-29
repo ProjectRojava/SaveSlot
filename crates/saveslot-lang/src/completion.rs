@@ -1613,7 +1613,11 @@ impl<'a> Engine<'a> {
                 1 + n as u16,
             ) {
                 let mut detail = c.type_name.clone();
-                if !c.nullable {
+                let takes_null = match &object.body {
+                    Body::Table(t) => t.takes_null(c),
+                    _ => c.nullable,
+                };
+                if !takes_null {
                     detail.push_str(" not null");
                 }
                 if c.default.is_some() || c.generated.is_some() {

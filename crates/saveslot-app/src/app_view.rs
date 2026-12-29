@@ -15,13 +15,14 @@ use saveslot_store::WindowState;
 use crate::actions::*;
 use crate::connection_manager::{ConnectionManager, ManagerEvent};
 use crate::i18n::t;
-use crate::main_window::{MainWindow, MainWindowEvent};
+use crate::keymap::{self, Keymap};
+use crate::main_window::{After, MainWindow, MainWindowEvent};
 use crate::notify::{Notice, Severity, notify};
 use crate::profile_connections::{ProfileConnections, ProfileEvent};
 use crate::state::AppState;
-use crate::theme;
 use crate::ui;
 use crate::workspace_state::WorkspaceState;
+use crate::{theme, theme_watch};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{StyledExt as _, TitleBar, WindowExt as _, h_flex, v_flex};
 
@@ -46,11 +47,15 @@ pub struct AppView {
     focus: FocusHandle,
     /// Ends the splash screen when it has played.
     splash_timer: Option<Task<()>>,
-    /// The file to open once the data source it was switched to is connected.
-    reopen: Option<(uuid::Uuid, std::path::PathBuf)>,
+    /// What to show once the data source it was switched to is connected.
+    reopen: Option<(uuid::Uuid, After)>,
     _subs: Vec<Subscription>,
     main_subs: Vec<Subscription>,
 }
+
+/// How long the focus may be nowhere before the app takes it: a closing dialog gives it back to
+/// what had it, but only after its animation and only if nothing else took it.
+pub(crate) const FOCUS_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
 
 impl AppView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -72,8 +77,43 @@ impl AppView {
             me.update(cx, |v, cx| v.guard_quit(window, cx))
                 .unwrap_or(true)
         });
+        // With the focus nowhere, keys would reach neither the shortcuts nor their handlers.
+        let lost = cx.on_focus_lost(window, |_, window, cx| {
+            // In a dialog this is the dialog, or a part of it that is still there.
+            let around = window.focus_lost_restore_target(cx);
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(FOCUS_GRACE).await;
+                this.update_in(cx, |v, window, cx| {
+                    if window.context_stack().is_empty() {
+                        if window.has_active_dialog(cx) {
+                            // Never what is behind it.
+                            if let Some(around) = around {
+                                window.focus(&around, cx);
+                            }
+                            return;
+                        }
+                        let handle = match (&v.screen, &v.main_window) {
+                            (Screen::MainWindow, Some(ws)) => ws.read(cx).focus_handle(cx),
+                            (Screen::Connections, _) => v.connections.read(cx).focus_handle(cx),
+                            _ => v.focus.clone(),
+                        };
+                        window.focus(&handle, cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        });
+        // macOS takes the keys of a menu item from the keymap at the moment the menus are set.
+        let keys = cx.observe_global::<Keymap>(|this, cx| this.set_menus(cx));
+        let [second_step, wait] = keymap::watch_two_steps(window, cx);
         let connections = cx.new(|cx| ConnectionManager::new(window, cx));
         let sub = cx.subscribe_in(&connections, window, Self::on_manager_event);
+        theme_watch::ensure(window, cx);
+        let system = cx.observe_window_appearance(window, |_, window, cx| {
+            theme::follow_system(window, cx);
+            theme_watch::tell(window, cx);
+        });
         let manager_focus = connections.read(cx).focus_handle(cx);
         window.focus(&manager_focus, cx);
         Self {
@@ -83,7 +123,7 @@ impl AppView {
             focus,
             splash_timer: None,
             reopen: None,
-            _subs: vec![sub],
+            _subs: vec![sub, lost, keys, second_step, wait, system],
             main_subs: Vec::new(),
         }
     }
@@ -96,18 +136,50 @@ impl AppView {
         };
         // Whatever the user answers below, the consoles' text is kept for the next start.
         ws.update(cx, |w, cx| w.save_drafts(cx));
+        if let Some(why) = ws.read(cx).unkept().map(str::to_owned) {
+            ws.update(cx, |w, cx| w.dismiss_unkept(window, cx));
+            let me = cx.entity();
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                let me = me.clone();
+                alert
+                    .title(t!("unkept-quit-title"))
+                    .description(t!("unkept-quit-body", why = why.as_str()))
+                    .ok_text(t!("file-quit-ok"))
+                    .ok_variant(gpui_kit::component::button::ButtonVariant::Danger)
+                    .show_cancel(true)
+                    .on_ok(move |_, window, cx| {
+                        me.update(cx, |a, cx| a.quit_unless_guarded(window, cx));
+                        true
+                    })
+            });
+            return false;
+        }
+        self.guard_other_work(window, cx)
+    }
+
+    /// Called from a dialog's button. The dialog closes the topmost one after it, so the next
+    /// question must not be open yet.
+    fn quit_unless_guarded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.defer_in(window, |a, window, cx| {
+            if a.guard_other_work(window, cx) {
+                cx.global::<AppState>().flush();
+                cx.quit();
+            }
+        });
+    }
+
+    /// The rest of [`Self::guard_quit`], once the text of consoles and files is kept or given up.
+    fn guard_other_work(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(ws) = self.main_window.clone() else {
+            return true;
+        };
         // Unapplied edits in query results (Phase 12j): discard them first, then ask again.
         let n = ws.read(cx).pending_result_changes(cx);
         if n > 0 {
             let (me, ws) = (cx.entity(), ws.clone());
             crate::main_window::guard_result_changes(window, cx, n, move |window, cx| {
                 ws.update(cx, |w, cx| w.discard_all_result_changes(cx));
-                me.update(cx, |a, cx| {
-                    if a.guard_quit(window, cx) {
-                        cx.global::<AppState>().flush();
-                        cx.quit();
-                    }
-                });
+                me.update(cx, |a, cx| a.quit_unless_guarded(window, cx));
             });
             return false;
         }
@@ -173,8 +245,9 @@ impl AppView {
             });
             return false;
         }
+        // Files whose text could not be kept were asked about already.
         let unsaved = ws.read(cx).unsaved_files(cx);
-        if unsaved > 0 {
+        if unsaved > 0 && ws.read(cx).unkept().is_none() {
             window.open_alert_dialog(cx, move |alert, _, _| {
                 alert
                     .title(t!("file-quit-title"))
@@ -281,9 +354,9 @@ impl AppView {
             window,
             |this, _, ev: &MainWindowEvent, window, cx| match ev {
                 MainWindowEvent::Closed => this.close_main_window(window, cx),
-                MainWindowEvent::SwitchTo { profile, path } => {
+                MainWindowEvent::SwitchTo { profile, after } => {
                     this.close_main_window(window, cx);
-                    this.reopen = Some((*profile, path.clone()));
+                    this.reopen = Some((*profile, after.clone()));
                     let profile = *profile;
                     this.connections.update(cx, |m, cx| {
                         if m.select_profile(profile, cx) {
@@ -306,10 +379,10 @@ impl AppView {
                         "The database connection was closed. Use Reconnect.",
                     ),
                 ),
-                ProfileEvent::Notice(m) => notify(
+                ProfileEvent::Notice { title, text } => notify(
                     window,
                     cx,
-                    Notice::new(Severity::Warning, "Session limit", m.to_string()),
+                    Notice::new(Severity::Warning, title.to_string(), text.to_string()),
                 ),
                 ProfileEvent::Reconnected => notify(
                     window,
@@ -322,13 +395,17 @@ impl AppView {
         );
         self.main_subs = vec![s1, s2];
         let restored = ws.read(cx).restored_consoles;
-        // Any other connection forgets the file that was waiting.
-        if let Some((wanted, path)) = self.reopen.take()
+        // Any other connection forgets what was waiting.
+        if let Some((wanted, after)) = self.reopen.take()
             && wanted == profile_id
         {
-            ws.update(cx, |ws, cx| ws.open_file(path, window, cx));
+            ws.update(cx, |ws, cx| match after {
+                After::File(path) => ws.open_file(path, window, cx),
+                After::Configuration(place, id) => ws.show_configuration(place, id, window, cx),
+            });
         }
         self.main_window = Some(ws);
+        self.set_menus(cx);
         self.screen = Screen::MainWindow;
         if restored > 0 {
             notify(
@@ -461,19 +538,35 @@ impl AppView {
     fn workspace_changed(&mut self, cx: &mut Context<Self>) {
         self.connections.update(cx, |m, cx| m.load_workspace(cx));
         if let Some(main) = &self.main_window {
-            let files = main.read(cx).files.clone();
+            let (files, configs) = {
+                let main = main.read(cx);
+                (main.files.clone(), main.run_configs.clone())
+            };
             files.update(cx, |f, cx| f.reload(cx));
+            configs.update(cx, |c, cx| c.refresh(cx));
         }
     }
 
     pub fn close_main_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.main_window = None;
+        self.set_menus(cx);
         self.main_subs.clear();
         self.screen = Screen::Connections;
+        // What was said about that connection must not stand over the next one.
+        window.clear_notifications(cx);
         window.set_window_title("SaveSlot");
         let f = self.connections.read(cx).focus_handle(cx);
         window.focus(&f, cx);
         cx.notify();
+    }
+
+    /// The menu bar for what is open, with the keys in use.
+    fn set_menus(&self, cx: &mut Context<Self>) {
+        let runs = self
+            .main_window
+            .as_ref()
+            .is_none_or(|w| w.read(cx).conns.read(cx).runs_statements());
+        cx.set_menus(crate::menus(runs));
     }
 
     fn current_view(&self) -> AnyView {
@@ -491,12 +584,14 @@ impl Focusable for AppView {
 }
 
 impl Render for AppView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Client-side decorations (Wayland, and X11 without a window manager frame) leave the
         // app to draw the window controls; the title bar also moves and double-click-maximises.
         // Connected, it is also the main window's toolbar (ADR-032).
         let bar: AnyElement = match (&self.screen, &self.main_window) {
-            (Screen::MainWindow, Some(ws)) => ws.update(cx, |w, cx| w.title_bar_content(cx)),
+            (Screen::MainWindow, Some(ws)) => {
+                ws.update(cx, |w, cx| w.title_bar_content(window, cx))
+            }
             _ => h_flex()
                 .size_full()
                 .gap(ui::space::SM)
@@ -538,10 +633,10 @@ impl Render for AppView {
             }))
             .on_action(cx.listener(|_, _: &ToggleTheme, window, cx| {
                 let dark = theme::toggle(cx);
+                theme_watch::tell(window, cx);
                 let state = cx.global_mut::<AppState>();
-                state.remember_dark(dark);
                 // An explicit Light/Dark setting follows the toggle, or the next start would
-                // undo it; `System` keeps using the remembered toggle instead.
+                // undo it; with `System` it lasts until the system changes.
                 let general = &mut state.settings.user.general;
                 if general.theme != saveslot_store::ThemeChoice::System {
                     general.theme = if dark {
@@ -576,21 +671,15 @@ impl Render for AppView {
             .on_action(cx.listener(|_, _: &OpenSettings, window, cx| {
                 crate::settings_view::open_settings(window, cx);
             }))
-            .on_action(cx.listener(|_, _: &ShowTestNotification, window, cx| {
-                notify(
-                    window,
-                    cx,
-                    Notice::new(
-                        Severity::Info,
-                        "Hello from SaveSlot",
-                        "This is a test notification.",
-                    ),
-                );
+            .on_action(cx.listener(|_, _: &EditExternalTools, window, cx| {
+                use crate::settings_view::{Page, open_settings_page};
+                open_settings_page(Page::Tools, window, cx);
             }))
-            .on_action(cx.listener(|_, _: &ForcePanic, _, _| {
-                // Debug-only hook to exercise the crash handler; release builds ignore the action.
-                #[cfg(debug_assertions)]
-                panic!("forced panic (crash-handler check)");
+            .on_action(cx.listener(|this, _: &ExportSettings, window, cx| {
+                crate::archive_dialogs::start_export(&this.connections, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ImportSettings, window, cx| {
+                crate::archive_dialogs::start_import(&this.connections, window, cx);
             }))
             .child(content)
     }

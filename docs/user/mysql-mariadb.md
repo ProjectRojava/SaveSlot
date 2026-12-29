@@ -1,6 +1,6 @@
 # MySQL and MariaDB
 
-SaveSlot connects to **MySQL** (8.0, 8.4 and 9) and **MariaDB** (10.11 and 11.8). One connection form and one session type cover both: the server says which it is when you connect, and SaveSlot follows what the server reports, not the URL you typed (a `mysql://` address that points at a MariaDB server gets MariaDB behaviour).
+SaveSlot connects to **MySQL** (8.0, 8.4 and 9) and **MariaDB** (10.11, 11.8 and 12.3). One connection form and one session type cover both: the server says which it is when you connect, and SaveSlot follows what the server reports, not the URL you typed (a `mysql://` address that points at a MariaDB server gets MariaDB behaviour).
 
 MySQL and MariaDB are **Tier 2** engines: everything listed below works and is tested on every supported version, and the places where they differ from PostgreSQL, or where something is missing, are listed under [Known differences and gaps](#known-differences-and-gaps).
 
@@ -17,7 +17,7 @@ MySQL and MariaDB are **Tier 2** engines: everything listed below works and is t
 | Explain | Explain and Explain Analyze with tree, diagram, flame graph and advice | [Query performance](query-performance.md) |
 | Administration | Activity, locks, server settings, top statements, users, roles and grants, table maintenance | [Administration](administration.md#mysql-and-mariadb) |
 
-The versions tested are MySQL 8.0, 8.4 and 9, and MariaDB 10.11 and 11.8. Older servers may connect, but are not tested; features they lack are refused with the reason.
+The versions tested are MySQL 8.0, 8.4 and 9, and MariaDB 10.11, 11.8 and 12.3. Older servers may connect, but are not tested; features they lack are refused with the reason.
 
 ## Connecting
 
@@ -135,6 +135,8 @@ Three inspections are specific to these servers (see [Inspections](inspections.m
 - **Views, routines, triggers and events** are written from the text the server gave. A changed view is replaced (`CREATE OR REPLACE VIEW`); a changed routine, trigger or event is dropped and created again, so its privileges and any running event schedule start over. Routines and triggers are written with `DELIMITER`.
 
 Comparing two schemas of these servers treats `int(11)` and `int`, `INTEGER`, `bool` and `tinyint(1)`, and names the server makes up (`PRIMARY`, `t_ibfk_1`, `t_chk_1`) as the same thing. Not compared: the next `AUTO_INCREMENT` value. MariaDB sequences are listed but their options are not read yet.
+
+A foreign key needs an index on its columns. When a script drops the only one it can use, the same `ALTER TABLE` adds an index with the name of the foreign key, because the server would refuse the change otherwise.
 
 ## Known differences and gaps
 

@@ -1,12 +1,15 @@
 //! Schema compare (Phase 14o, SC-7, SC-8): two sides, each a schema of this connection, a saved
-//! model snapshot or a folder of DDL files; the differences with each object's DDL side by side;
-//! and a migration script of the ticked changes. The script is never run from here.
+//! model snapshot, a folder of DDL files or a saved DDL folder; the differences with each object's
+//! DDL side by side; and a migration script of the ticked changes. The script is never run from
+//! here.
 
 use crate::i18n::t;
 use saveslot_core::timing::ActionTag;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Editor, EditorState};
@@ -14,31 +17,37 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::select::{Select, SelectState};
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{
-    Disableable as _, IndexPath, Selectable as _, Sizable as _, h_flex, v_flex,
+    Disableable as _, Icon, IndexPath, Sizable as _, StyledExt as _, h_flex, v_flex,
 };
 use gpui_kit::{
-    AppContext as _, ClipboardItem, Context, Entity, EventEmitter, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Task, Window, div, prelude::FluentBuilder as _, px,
+    App, AppContext as _, ClipboardItem, Context, Div, Entity, EventEmitter,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Task, Window, div, prelude::FluentBuilder as _,
+    px, relative,
 };
-use saveslot_core::EngineKind;
 use saveslot_core::text_diff::diff_text;
+use saveslot_core::{Capabilities, ConnectionProfile, EngineKind};
 use saveslot_model::{DatabaseModel, ObjectKind, SchemaModel};
 use saveslot_pg::SessionHandle;
 use saveslot_schema::{
-    ChangeKind, DdlFile, DdlOptions, DiffOptions, GenerateOptions, Migration, Report, ReportKind,
-    Selection, Side, Subject, describe_change, diff, generate_script, migration_text, read_ddl,
-    renames,
+    Change, DdlFile, DdlOptions, DiffOptions, Entry, GenerateOptions, Migration, Presence, Report,
+    ReportKind, Selection, Side, Subject, comparable, describe_change, diff, generate_script,
+    migration_text, read_ddl, renames,
 };
-use saveslot_store::{ModelSnapshots, SnapshotInfo};
+use saveslot_store::{ModelSnapshots, SnapshotInfo, read_ddl_folder};
 
+use crate::connection_manager::CancelOnDrop;
 use crate::diff_view::DiffView;
-use crate::profile_connections::ProfileConnections;
+use crate::notify::Severity;
+use crate::profile_connections::{ProfileConnections, confined, default_schema, read_source};
 use crate::state::AppState;
 use crate::ui;
 
-/// DDL folders larger than this are refused: the files are held in memory.
-const MAX_FOLDER_BYTES: u64 = 32 * 1024 * 1024;
+const LIST_WIDTH: f32 = 360.;
+/// Room for the four kinds of one side.
+const MIN_SIDE_WIDTH: f32 = 340.;
+/// How much of the height beside the list the script takes; the rest shows the chosen change.
+const SCRIPT_PART: f32 = 0.45;
 
 pub enum SchemaCompareEvent {
     OpenQuery { database: String, sql: String },
@@ -50,7 +59,24 @@ impl EventEmitter<SchemaCompareEvent> for SchemaCompareTab {}
 pub enum Kind {
     Database,
     Snapshot,
+    /// Any folder of DDL files, read in the other side's dialect.
     Folder,
+    /// A folder of DDL files saved as a data source, which has its own dialect, schema and order.
+    Source,
+}
+
+/// A saved DDL folder.
+#[derive(Clone)]
+struct SavedFolder {
+    profile: ConnectionProfile,
+    /// The folder of the workspace it belongs to, which it must not lead out of.
+    workspace: Option<PathBuf>,
+}
+
+impl SavedFolder {
+    fn label(&self) -> String {
+        format!("{} · {}", self.profile.name, self.profile.summary())
+    }
 }
 
 struct SideInput {
@@ -60,16 +86,21 @@ struct SideInput {
     schema: Entity<SelectState<Vec<String>>>,
     snapshot: Entity<SelectState<Vec<String>>>,
     folder: Option<PathBuf>,
+    source: Entity<SelectState<Vec<String>>>,
 }
 
 /// What one side turned out to hold.
 struct Loaded {
     model: DatabaseModel,
     engine: EngineKind,
+    /// The connected server's; the engine's own for a snapshot or files.
+    capabilities: Capabilities,
     /// Profile and schema names, or the folder: what the script's header says.
     label: String,
-    /// Where a script for this side can be opened.
+    /// Where a script for this side can be opened: only in a database this window is connected to.
     database: Option<String>,
+    /// What of its files is not in the model.
+    unread: Vec<String>,
 }
 
 /// What to load for one side, read from the inputs.
@@ -77,6 +108,68 @@ enum Wanted {
     Database(String, String),
     Snapshot(i64, String),
     Folder(PathBuf),
+    Source(Box<SavedFolder>),
+}
+
+/// A side that is files, for a background thread.
+struct FileSide {
+    from: Files,
+    /// The database and the first schema of the other side, if that is loaded. Only that schema is
+    /// compared.
+    database: Option<String>,
+    schema: Option<String>,
+}
+
+enum Files {
+    Loose(PathBuf, EngineKind),
+    Saved(Box<SavedFolder>),
+}
+
+impl FileSide {
+    fn load(self, cancel: &AtomicBool) -> Result<Loaded, String> {
+        // Set for a saved folder whose own schema is not the one compared.
+        let mut other_schema = false;
+        let (name, label, engine, read, only) = match self.from {
+            Files::Loose(folder, engine) => {
+                let (files, mut reports) = ddl_files(&folder, cancel)?;
+                let database = self.database.as_deref().unwrap_or("files");
+                let mut read = read_ddl(engine, database, self.schema.as_deref(), &files);
+                reports.append(&mut read.reports);
+                read.reports = reports;
+                let name = folder.display().to_string();
+                let label = format!("folder {name}");
+                (name, label, engine, read, self.schema)
+            }
+            Files::Saved(folder) => {
+                let mut p = confined(&folder.profile, folder.workspace.as_deref())?;
+                // Names in the files can begin with the database's, which is the other side's.
+                if let Some(database) = self.database {
+                    p.database = database;
+                }
+                let read = read_source(&p, cancel)?;
+                let label = t!("compare-source-label", name = p.name.clone());
+                other_schema = self.schema.is_some() && self.schema != default_schema(&p);
+                // With files on the other side too, the first saved folder says which schema.
+                let only = self.schema.or_else(|| default_schema(&p));
+                (p.name, label, p.engine, read, only)
+            }
+        };
+        let mut model = read.model;
+        if let Some(schema) = only {
+            model.schemas.retain(|s| s.name == schema);
+            if model.schemas.iter().all(|s| s.objects.is_empty()) {
+                return Err(defines_nothing(&name, &schema, other_schema, &read.reports));
+            }
+        }
+        Ok(Loaded {
+            model,
+            engine,
+            capabilities: engine.capabilities(),
+            label,
+            database: None,
+            unread: unread(&read.reports),
+        })
+    }
 }
 
 impl Loaded {
@@ -95,7 +188,8 @@ struct Compared {
     migration: Migration,
     renames: Vec<String>,
     equal: Vec<String>,
-    reports: Vec<Report>,
+    /// What of the files is not in the comparison.
+    unread: Vec<String>,
     script: Result<String, String>,
     time: String,
 }
@@ -113,9 +207,15 @@ impl Compared {
 
     fn write_script(&mut self) {
         let (from, to) = self.ends();
+        let options = DdlOptions {
+            fixed_indexed_types: !from
+                .capabilities
+                .contains(Capabilities::RETYPE_INDEXED_COLUMN),
+            ..DdlOptions::default()
+        };
         self.script = self
             .migration
-            .script(from.side(), to.side(), &DdlOptions::default())
+            .script(from.side(), to.side(), &options)
             .map(|statements| {
                 migration_text(from.engine, &from.label, &to.label, &self.time, &statements)
             })
@@ -127,6 +227,8 @@ pub struct SchemaCompareTab {
     conns: Entity<ProfileConnections>,
     inputs: [SideInput; 2],
     snapshots: Vec<SnapshotInfo>,
+    /// The saved DDL folders, by name.
+    sources: Vec<SavedFolder>,
     forward: bool,
     owners: bool,
     grants: bool,
@@ -138,7 +240,8 @@ pub struct SchemaCompareTab {
     diff: Option<Entity<DiffView>>,
     script_editor: Option<Entity<EditorState>>,
     script_stale: bool,
-    busy: Option<Task<()>>,
+    /// The comparison that is running, and what stops its reading of files.
+    busy: Option<(CancelOnDrop, Task<()>)>,
     /// The schema being read and its session, for the status line and Cancel.
     reading: Option<(String, SessionHandle)>,
     message: Option<Result<String, String>>,
@@ -159,53 +262,71 @@ fn snapshot_label(s: &SnapshotInfo) -> String {
     )
 }
 
-/// Every `.sql` file below `folder`, named by its path inside it.
-fn read_folder(folder: &Path) -> Result<Vec<DdlFile>, String> {
-    let mut files = Vec::new();
-    let mut total = 0u64;
-    let mut folders = vec![folder.to_path_buf()];
-    while let Some(dir) = folders.pop() {
-        let entries =
-            std::fs::read_dir(&dir).map_err(|e| format!("Cannot read {}: {e}", dir.display()))?;
-        for entry in entries {
-            let entry = entry.map_err(|e| format!("Cannot read {}: {e}", dir.display()))?;
-            let path = entry.path();
-            // Links are not followed: a loop of them would not end.
-            let kind = entry
-                .file_type()
-                .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
-            if kind.is_dir() {
-                folders.push(path);
-            } else if kind.is_file()
-                && path
-                    .extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case("sql"))
-            {
-                total += entry.metadata().map(|m| m.len()).unwrap_or(0);
-                if total > MAX_FOLDER_BYTES {
-                    return Err(format!(
-                        "The .sql files of {} are larger than {} MB.",
-                        folder.display(),
-                        MAX_FOLDER_BYTES / 1024 / 1024
-                    ));
-                }
-                let text = std::fs::read_to_string(&path)
-                    .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
-                files.push(DdlFile {
-                    name: path
-                        .strip_prefix(folder)
-                        .unwrap_or(&path)
-                        .to_string_lossy()
-                        .into_owned(),
-                    text,
-                });
-            }
+/// The DDL files of `folder`, and a report for each thing in it that could not be read.
+fn ddl_files(folder: &Path, cancel: &AtomicBool) -> Result<(Vec<DdlFile>, Vec<Report>), String> {
+    let read = read_ddl_folder(folder, &[], cancel).map_err(|e| e.to_string())?;
+    if read.files.is_empty() {
+        if read.unread.is_empty() {
+            return Err(format!("{} holds no .sql files.", folder.display()));
         }
+        let why: Vec<String> = read
+            .unread
+            .iter()
+            .map(|u| format!("Cannot read {}: {}.", u.name, u.why))
+            .collect();
+        return Err(why.join(" "));
     }
-    if files.is_empty() {
-        return Err(format!("{} holds no .sql files.", folder.display()));
+    Ok(crate::profile_connections::ddl_files(read))
+}
+
+/// One line for a report: of a statement, of a whole file, or of the files as a whole.
+fn report_text(r: &Report) -> String {
+    if r.file.is_empty() {
+        r.message.clone()
+    } else if r.statement.is_empty() {
+        format!("{}: {}", r.file, r.message)
+    } else {
+        format!("{}:{}: {} — {}", r.file, r.line, r.message, r.statement)
     }
-    Ok(files)
+}
+
+/// A line for each report of something the model lacks.
+fn unread(reports: &[Report]) -> Vec<String> {
+    reports
+        .iter()
+        .filter(|r| r.kind == ReportKind::Unsupported)
+        .map(report_text)
+        .collect()
+}
+
+/// Why files without anything in `schema` are not compared. What was not read may be what defines
+/// it, so the first of that is named. `other_schema` says that the files are a saved folder of
+/// another schema, which can be compared as loose files.
+fn defines_nothing(name: &str, schema: &str, other_schema: bool, reports: &[Report]) -> String {
+    let mut why = t!(
+        "compare-defines-nothing",
+        name = name.to_owned(),
+        schema = schema.to_owned()
+    );
+    if other_schema {
+        why = format!(
+            "{why} {}",
+            t!("compare-other-schema", schema = schema.to_owned())
+        );
+    }
+    let mut unread = reports
+        .iter()
+        .filter(|r| r.kind == ReportKind::Unsupported && !r.file.is_empty())
+        .map(report_text);
+    if let Some(first) = unread.next() {
+        why.push(' ');
+        why.push_str(&t!(
+            "compare-first-unread",
+            what = first,
+            more = unread.count()
+        ));
+    }
+    why
 }
 
 /// The DDL of one object, for the side-by-side view; empty when the side does not have it.
@@ -307,7 +428,11 @@ impl SchemaCompareTab {
         }
         schemas.sort();
         let current = schemas.iter().position(|s| *s == first).unwrap_or(0);
-        let labels: Vec<String> = schemas.iter().map(|(d, s)| format!("{d}.{s}")).collect();
+        let labels: Vec<String> = {
+            let c = conns.read(cx);
+            let label = |(d, s): &(String, String)| format!("{}.{s}", c.database_label(d));
+            schemas.iter().map(label).collect()
+        };
         let mut input = || SideInput {
             kind: Kind::Database,
             schemas: schemas.clone(),
@@ -316,12 +441,14 @@ impl SchemaCompareTab {
             }),
             snapshot: cx.new(|cx| SelectState::new(Vec::new(), None, window, cx)),
             folder: None,
+            source: cx.new(|cx| SelectState::new(Vec::new(), None, window, cx)),
         };
         let inputs = [input(), input()];
         let mut tab = Self {
             conns,
             inputs,
             snapshots: Vec::new(),
+            sources: Vec::new(),
             forward: true,
             owners: false,
             grants: false,
@@ -338,6 +465,7 @@ impl SchemaCompareTab {
             message: None,
         };
         tab.list_snapshots(window, cx);
+        tab.list_sources(window, cx);
         tab
     }
 
@@ -376,6 +504,71 @@ impl SchemaCompareTab {
         self.list_snapshots(window, cx);
     }
 
+    /// Lists the saved DDL folders, of this computer and of the open workspace, but not the one of
+    /// this window: it is there as the database. What was chosen stays chosen.
+    fn list_sources(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let store = cx.global::<AppState>().store.clone();
+        let own = self.conns.read(cx).profile.id;
+        let shared: Vec<SavedFolder> = crate::workspace_state::current(cx)
+            .map(|w| {
+                let w = w.read(cx);
+                let saved = |p: &ConnectionProfile| SavedFolder {
+                    profile: p.clone(),
+                    workspace: Some(w.open.root.clone()),
+                };
+                w.sources().map(saved).collect()
+            })
+            .unwrap_or_default();
+        cx.spawn_in(window, async move |this, cx| {
+            let loaded = cx
+                .background_spawn(async move { store.load_connections() })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                let asked = this.inputs.iter().any(|i| i.kind == Kind::Source);
+                if let Some(why) = loaded.notice.filter(|_| asked) {
+                    this.message = Some(Err(why));
+                }
+                let of_this_computer = |profile| SavedFolder {
+                    profile,
+                    workspace: None,
+                };
+                let mut sources: Vec<SavedFolder> = loaded
+                    .profiles
+                    .into_iter()
+                    .map(of_this_computer)
+                    .chain(shared)
+                    .filter(|s| {
+                        s.profile.id != own
+                            && !s
+                                .profile
+                                .capabilities()
+                                .contains(Capabilities::RUNS_STATEMENTS)
+                    })
+                    .collect();
+                sources.sort_by_cached_key(|s| (s.profile.name.to_lowercase(), s.label()));
+                let labels: Vec<String> = sources.iter().map(SavedFolder::label).collect();
+                for side in 0..this.inputs.len() {
+                    let chosen = this.selected_source(side, cx).map(|s| s.profile.id);
+                    let row = sources.iter().position(|s| Some(s.profile.id) == chosen);
+                    let labels = labels.clone();
+                    this.inputs[side].source.update(cx, |s, cx| {
+                        s.set_items(labels, window, cx);
+                        s.set_selected_index(row.map(IndexPath::new), window, cx);
+                    });
+                }
+                this.sources = sources;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn selected_source(&self, side: usize, cx: &Context<Self>) -> Option<&SavedFolder> {
+        let row = self.inputs[side].source.read(cx).selected_index(cx)?.row;
+        self.sources.get(row)
+    }
+
     fn wanted(&self, side: usize, cx: &Context<Self>) -> Result<Wanted, String> {
         let input = &self.inputs[side];
         let which = ["left", "right"][side.min(1)];
@@ -397,6 +590,10 @@ impl SchemaCompareTab {
                 .clone()
                 .map(Wanted::Folder)
                 .ok_or_else(|| format!("Choose a folder for the {which} side.")),
+            Kind::Source => self
+                .selected_source(side, cx)
+                .map(|s| Wanted::Source(Box::new(s.clone())))
+                .ok_or_else(|| t!("compare-source-choose", side = which)),
         }
     }
 
@@ -419,17 +616,17 @@ impl SchemaCompareTab {
         let conns = self.conns.downgrade();
         let store = Self::store(cx);
         let snapshots = self.snapshots.clone();
-        let (forward, owners, grants) = (self.forward, self.owners, self.grants);
+        let (owners, grants) = (self.owners, self.grants);
         self.message = None;
         self.compared = None;
         self.selected = None;
         self.diff = None;
         let tag = ActionTag::new(t!("action-compare"));
-        self.busy = Some(cx.spawn(async move |this, cx| {
+        let stop = CancelOnDrop::default();
+        let stopped = stop.0.clone();
+        let task = cx.spawn(async move |this, cx| {
             let done = async {
                 let mut sides: [Option<Loaded>; 2] = [None, None];
-                let mut reports = Vec::new();
-                // Folders last: they are read in the other side's dialect.
                 for (i, want) in wanted.iter().enumerate() {
                     sides[i] = match want {
                         Wanted::Database(db, schema) => {
@@ -437,7 +634,8 @@ impl SchemaCompareTab {
                                 .await
                                 .map_err(|e| crate::grid::error_text(&e))?;
                             this.update(cx, |t, cx| {
-                                t.reading = Some((format!("{db}.{schema}"), session));
+                                let name = t.conns.read(cx).database_label(db);
+                                t.reading = Some((format!("{name}.{schema}"), session));
                                 cx.notify();
                             })
                             .ok();
@@ -445,12 +643,37 @@ impl SchemaCompareTab {
                                 ProfileConnections::read_table_schema(&conns, cx, db, schema, &tag)
                                     .await
                                     .map_err(|e| crate::grid::error_text(&e))?;
-                            Some(Loaded {
-                                model: one_schema(db, read),
-                                engine: session.info().engine,
-                                label: format!("{profile}: {db}.{schema}"),
-                                database: Some(db.clone()),
-                            })
+                            let info = session.info();
+                            let model = one_schema(db, read);
+                            Some(
+                                if info.capabilities.contains(Capabilities::RUNS_STATEMENTS) {
+                                    Loaded {
+                                        model,
+                                        engine: info.engine,
+                                        capabilities: info.capabilities,
+                                        label: format!("{profile}: {db}.{schema}"),
+                                        database: Some(db.clone()),
+                                        unread: Vec::new(),
+                                    }
+                                } else {
+                                    // A script for a DDL folder is for a database of its dialect.
+                                    let reports = conns
+                                        .read_with(cx, |c, _| {
+                                            c.ddl.as_ref().map(|ddl| ddl.reports.clone())
+                                        })
+                                        .ok()
+                                        .flatten()
+                                        .unwrap_or_default();
+                                    Loaded {
+                                        model,
+                                        engine: info.engine,
+                                        capabilities: info.engine.capabilities(),
+                                        label: t!("compare-source-label", name = profile.clone()),
+                                        database: None,
+                                        unread: unread(&reports),
+                                    }
+                                },
+                            )
                         }
                         Wanted::Snapshot(id, label) => {
                             let info = snapshots.iter().find(|s| s.id == *id);
@@ -465,68 +688,78 @@ impl SchemaCompareTab {
                             Some(Loaded {
                                 model: one_schema(&database, schema),
                                 engine,
+                                capabilities: engine.capabilities(),
                                 label: format!("snapshot {label}"),
                                 database: None,
+                                unread: Vec::new(),
                             })
                         }
-                        Wanted::Folder(_) => None,
+                        Wanted::Folder(_) | Wanted::Source(_) => None,
                     };
                 }
-                for (i, want) in wanted.iter().enumerate() {
-                    let Wanted::Folder(folder) = want else {
-                        continue;
-                    };
-                    let other = sides[1 - i].as_ref();
-                    let engine = other.map_or(engine, |o| o.engine);
-                    let database =
-                        other.map_or_else(|| "files".to_owned(), |o| o.model.name.clone());
-                    let schema =
-                        other.and_then(|o| o.model.schemas.first().map(|s| s.name.clone()));
-                    let path = folder.clone();
-                    let wanted_schema = schema.clone();
-                    let read = cx
-                        .background_spawn(async move {
-                            read_folder(&path).map(|files| {
-                                read_ddl(engine, &database, wanted_schema.as_deref(), &files)
-                            })
-                        })
-                        .await?;
-                    let mut model = read.model;
-                    if let Some(schema) = schema {
-                        model.schemas.retain(|s| s.name == schema);
-                        if model.schemas.iter().all(|s| s.objects.is_empty()) {
-                            return Err(format!(
-                                "The files of {} define nothing in the schema {schema}. The two \
-                                 sides are compared by schema name.",
-                                folder.display()
-                            ));
-                        }
+                // Files last: only what the other side holds of them is compared. Loose ones after
+                // saved ones: they are read in the other side's dialect.
+                for loose in [false, true] {
+                    for i in 0..sides.len() {
+                        let other = sides[1 - i].as_ref();
+                        let from = match &wanted[i] {
+                            Wanted::Source(folder) if !loose => {
+                                if let Some(other) = other {
+                                    let mut engines = [other.engine; 2];
+                                    engines[i] = folder.profile.engine;
+                                    comparable(engines[0], engines[1])
+                                        .map_err(|e| e.to_string())?;
+                                }
+                                Files::Saved(folder.clone())
+                            }
+                            Wanted::Folder(folder) if loose => {
+                                Files::Loose(folder.clone(), other.map_or(engine, |o| o.engine))
+                            }
+                            _ => continue,
+                        };
+                        let files = FileSide {
+                            from,
+                            database: other.map(|o| o.model.name.clone()),
+                            schema: other
+                                .and_then(|o| o.model.schemas.first().map(|s| s.name.clone())),
+                        };
+                        let stopped = stopped.clone();
+                        sides[i] = Some(
+                            cx.background_spawn(async move { files.load(&stopped) })
+                                .await?,
+                        );
                     }
-                    reports.extend(read.reports);
-                    sides[i] = Some(Loaded {
-                        model,
-                        engine,
-                        label: format!("folder {}", folder.display()),
-                        database: None,
-                    });
                 }
                 let [Some(left), Some(right)] = sides else {
                     return Err("A side was not loaded.".to_owned());
                 };
                 let names = |l: &Loaded| l.model.schemas.first().map(|s| s.name.clone());
-                if names(&left) != names(&right)
-                    && !matches!(wanted, [Wanted::Folder(_), Wanted::Folder(_)])
-                {
+                let files = |w: &Wanted| matches!(w, Wanted::Folder(_) | Wanted::Source(_));
+                if names(&left) != names(&right) && !wanted.iter().all(files) {
                     return Err(format!(
                         "Schemas are compared by name, and these are {} and {}.",
                         names(&left).unwrap_or_default(),
                         names(&right).unwrap_or_default()
                     ));
                 }
-                cx.background_spawn(async move {
-                    compare_sides([left, right], reports, forward, owners, grants)
-                })
-                .await
+                let mut sides = [left, right];
+                // The direction can be changed while this runs; the script is for the one shown.
+                loop {
+                    let direction = |cx: &gpui_kit::AsyncApp| {
+                        this.read_with(cx, |t, _| t.forward)
+                            .map_err(|e| e.to_string())
+                    };
+                    let forward = direction(cx)?;
+                    let compared = cx
+                        .background_spawn(
+                            async move { compare_sides(sides, forward, owners, grants) },
+                        )
+                        .await?;
+                    if direction(cx)? == forward {
+                        return Ok(compared);
+                    }
+                    sides = compared.sides;
+                }
             }
             .await;
             this.update(cx, |t, cx| {
@@ -543,7 +776,8 @@ impl SchemaCompareTab {
                 cx.notify();
             })
             .ok();
-        }));
+        });
+        self.busy = Some((stop, task));
         cx.notify();
     }
 
@@ -612,7 +846,7 @@ impl SchemaCompareTab {
             return;
         };
         let (owners, grants) = (self.owners, self.grants);
-        match compare_sides(c.sides, c.reports, forward, owners, grants) {
+        match compare_sides(c.sides, forward, owners, grants) {
             Ok(compared) => {
                 self.compared = Some(compared);
                 self.script_stale = true;
@@ -689,184 +923,490 @@ impl SchemaCompareTab {
         .detach();
     }
 
-    fn side_row(&self, side: usize, cx: &mut Context<Self>) -> gpui_kit::Div {
+    /// One side: what it is, and which one of those.
+    fn side_card(&self, side: usize, cx: &mut Context<Self>) -> Div {
         let input = &self.inputs[side];
-        let mut row = h_flex()
-            .gap_2()
-            .items_center()
-            .child(div().w(px(40.)).child(["Left", "Right"][side]));
-        for (kind, label) in [
-            (Kind::Database, "Database"),
-            (Kind::Snapshot, "Snapshot"),
-            (Kind::Folder, "DDL files"),
-        ] {
-            row = row.child(
-                Button::new(SharedString::from(format!("side-{side}-{label}")))
-                    .xsmall()
-                    .ghost()
-                    .selected(input.kind == kind)
-                    .label(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.inputs[side].kind = kind;
-                        cx.notify();
-                    })),
-            );
-        }
-        match input.kind {
-            Kind::Database => {
-                row.child(div().w(px(260.)).child(Select::new(&input.schema).small()))
-            }
+        let kinds = [
+            (Kind::Database, t!("compare-kind-database")),
+            (Kind::Snapshot, t!("compare-kind-snapshot")),
+            (Kind::Folder, t!("compare-kind-files")),
+            (Kind::Source, t!("compare-source")),
+        ];
+        let kinds = kinds.map(|(kind, label)| {
+            let id = SharedString::from(format!("side-{side}-{kind:?}"));
+            let button = ui::segment(id, label, input.kind == kind, cx)
+                .xsmall()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.inputs[side].kind = kind;
+                    if kind == Kind::Source {
+                        // One may have been added since the tab was opened.
+                        this.list_sources(window, cx);
+                    }
+                    cx.notify();
+                }));
+            div()
+                .debug_selector(move || format!("side-{side}-{kind:?}"))
+                .child(button)
+        });
+        let name = match side {
+            0 => t!("compare-left"),
+            _ => t!("compare-right"),
+        };
+        let row = h_flex().w_full().gap(ui::space::SM);
+        let wide = || div().flex_1().min_w_0();
+        let which = match input.kind {
+            Kind::Database => row.child(wide().child(Select::new(&input.schema).small())),
             Kind::Snapshot => row
+                .child(wide().child(Select::new(&input.snapshot).small()))
                 .child(
-                    div()
-                        .w(px(380.))
-                        .child(Select::new(&input.snapshot).small()),
-                )
-                .child(
-                    Button::new(SharedString::from(format!("delete-snapshot-{side}")))
-                        .xsmall()
-                        .label("Delete snapshot")
-                        .with_variant(crate::ui::destructive(cx))
+                    Button::new(("delete-snapshot", side))
+                        .small()
+                        .label(t!("compare-delete-snapshot"))
+                        .with_variant(ui::destructive(cx))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.delete_snapshot(side, window, cx);
                         })),
                 ),
             Kind::Folder => row
                 .child(
-                    Button::new(SharedString::from(format!("folder-{side}")))
+                    Button::new(("folder", side))
                         .small()
-                        .label("Choose folder…")
+                        .outline()
+                        .icon(IconName::FolderOpen)
+                        .label(t!("compare-choose-folder"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.choose_folder(side, window, cx);
                         })),
                 )
-                .children(
-                    input
-                        .folder
-                        .as_ref()
-                        .map(|f| Label::new(f.display().to_string())),
-                ),
-        }
+                .child(match &input.folder {
+                    Some(f) => {
+                        wide().child(Label::new(f.display().to_string()).id(("side-folder", side)))
+                    }
+                    None => wide().child(ui::caption(t!("compare-no-folder"), cx)),
+                }),
+            Kind::Source if self.sources.is_empty() => row.child(
+                wide()
+                    .debug_selector(|| "no-sources".into())
+                    .text_size(ui::text::SM)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t!("compare-no-sources")),
+            ),
+            Kind::Source => row.child(wide().child(Select::new(&input.source).small())),
+        };
+        ui::panel(cx)
+            .flex_1()
+            .min_w(px(MIN_SIDE_WIDTH))
+            .p(ui::space::MD)
+            .gap(ui::space::SM)
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(ui::space::SM)
+                    .child(ui::named_label(name).font_semibold())
+                    .child(ui::spacer())
+                    .child(ui::segments(kinds, cx)),
+            )
+            .child(which)
     }
 
-    fn change_list(&self, compared: &Compared, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme().clone();
+    /// What is compared, and how the script goes.
+    fn setup(&self, cx: &mut Context<Self>) -> Div {
+        let forward = self.forward;
+        let arrow = match forward {
+            true => IconName::ArrowRight,
+            false => IconName::ArrowLeft,
+        };
+        let directions = [
+            (t!("compare-left-to-right"), true),
+            (t!("compare-right-to-left"), false),
+        ]
+        .map(|(label, to)| {
+            ui::segment(
+                ("compare-direction", usize::from(to)),
+                label,
+                forward == to,
+                cx,
+            )
+            .xsmall()
+            .on_click(cx.listener(move |this, _, _, cx| this.set_direction(to, cx)))
+        });
+        let busy = self.busy.is_some().then(|| {
+            let what = match &self.reading {
+                Some((name, _)) => t!("compare-reading-schema", name = name.clone()),
+                None => t!("compare-reading"),
+            };
+            h_flex()
+                .gap(ui::space::SM)
+                .child(ui::loading_inline(what, cx))
+                .child(
+                    Button::new("compare-cancel")
+                        .small()
+                        .label(t!("connections-cancel"))
+                        .with_variant(ui::destructive(cx))
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+                )
+        });
+        let sides = h_flex()
+            .items_stretch()
+            .gap(ui::space::SM)
+            .child(self.side_card(0, cx))
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .child(Icon::new(arrow).text_color(cx.theme().primary)),
+            )
+            .child(self.side_card(1, cx));
+        let options = h_flex()
+            .flex_wrap()
+            .gap(ui::space::MD)
+            .child(
+                h_flex()
+                    .gap(ui::space::SM)
+                    .child(ui::caption(t!("compare-script-makes"), cx))
+                    .child(ui::segments(directions, cx)),
+            )
+            .child(ui::separator(cx))
+            .child(ui::caption(t!("compare-also"), cx))
+            .child(self.toggle(
+                "cmp-owners",
+                t!("compare-owners"),
+                self.owners,
+                |t, v| t.owners = v,
+                cx,
+            ))
+            .child(self.toggle(
+                "cmp-grants",
+                t!("compare-grants"),
+                self.grants,
+                |t, v| t.grants = v,
+                cx,
+            ))
+            .child(ui::spacer())
+            .children(busy)
+            .child(
+                Button::new("compare")
+                    .small()
+                    .primary()
+                    .label(t!("compare-run"))
+                    .disabled(self.busy.is_some())
+                    .on_click(cx.listener(|this, _, _, cx| this.compare(cx))),
+            );
+        v_flex()
+            .flex_shrink_0()
+            .p(ui::space::MD)
+            .gap(ui::space::MD)
+            .border_b(ui::border_width(cx))
+            .border_color(cx.theme().border)
+            .child(sides)
+            .child(options)
+    }
+
+    /// Which of the entries are listed.
+    fn is_listed(&self, entry: &Entry, changes: &[Change]) -> bool {
+        let mut parts = entry.changes.iter().filter_map(|&i| changes.get(i));
+        let kind = parts.clone().next().and_then(|c| kind_of(&c.object));
+        (self.kind.is_none() || self.kind == kind)
+            && (!self.destructive_only || parts.any(|c| c.destructive.is_some()))
+    }
+
+    /// The names over the list and what of it is shown.
+    fn list_head(&self, compared: &Compared, count: usize, cx: &mut Context<Self>) -> Div {
         let changes = compared.migration.changes();
-        let mut list = v_flex().gap_1();
-        let mut kinds: Vec<ObjectKind> = changes
-            .iter()
-            .filter_map(|c| match &c.object {
-                Subject::Object(k) => Some(k.kind),
-                Subject::Schema(_) => None,
-            })
-            .collect();
+        let mut kinds: Vec<ObjectKind> =
+            changes.iter().filter_map(|c| kind_of(&c.object)).collect();
         kinds.sort_unstable();
         kinds.dedup();
-        if kinds.len() > 1 {
-            let mut row = h_flex().flex_wrap().gap_1();
-            for kind in std::iter::once(None).chain(kinds.into_iter().map(Some)) {
-                let label = kind.map_or("All", ObjectKind::label);
-                row = row.child(
-                    Button::new(SharedString::from(format!("kind-{label}")))
+        let kinds = (kinds.len() > 1).then(|| {
+            let choices = std::iter::once(None).chain(kinds.into_iter().map(Some));
+            let choices: Vec<Button> = choices
+                .map(|kind| {
+                    let label = kind.map_or_else(|| t!("compare-all-kinds"), |k| k.label().into());
+                    let id = SharedString::from(format!("kind-{label}"));
+                    ui::segment(id, label, self.kind == kind, cx)
                         .xsmall()
-                        .ghost()
-                        .selected(self.kind == kind)
-                        .label(label)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.kind = kind;
                             cx.notify();
-                        })),
-                );
-            }
-            list = list.child(row);
-        }
-        // Which side holds what a drop removes.
-        let (dropped, created) = if compared.forward {
-            ("Only in left", "Only in right")
-        } else {
-            ("Only in right", "Only in left")
-        };
-        for (title, wanted) in [(dropped, 0), (created, 1), ("Different", 2)] {
-            let rows: Vec<usize> = (0..changes.len())
-                .filter(|&i| {
-                    let c = &changes[i];
-                    let group = match c.kind {
-                        ChangeKind::Drop => 0,
-                        ChangeKind::Create => 1,
-                        ChangeKind::Alter(_) => 2,
-                    };
-                    let kind = match &c.object {
-                        Subject::Object(k) => Some(k.kind),
-                        Subject::Schema(_) => None,
-                    };
-                    group == wanted
-                        && (!self.destructive_only || c.destructive.is_some())
-                        && (self.kind.is_none() || self.kind == kind)
+                        }))
                 })
                 .collect();
-            if rows.is_empty() {
-                continue;
-            }
-            list = list.child(Label::new(title).text_color(theme.muted_foreground));
-            for i in rows {
-                let c = &changes[i];
-                let row = h_flex()
-                    .gap_2()
-                    .items_start()
-                    .child(
-                        Checkbox::new(("change-tick", i))
-                            .checked(compared.migration.is_ticked(i))
-                            .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                                this.tick(i, *on, cx);
-                            })),
-                    )
-                    .child(
-                        v_flex()
-                            .id(("change", i))
-                            .flex_1()
-                            .min_w_0()
-                            .when(self.selected == Some(i), |el| el.bg(theme.list_active))
-                            .child(div().child(describe_change(c)))
-                            .children(c.destructive.as_ref().map(|why| {
-                                div()
-                                    .text_color(theme.danger)
-                                    .child(format!("Destructive: {why}"))
-                            }))
-                            .on_click(cx.listener(move |this, _, _, cx| this.select(i, cx))),
-                    );
-                list = list.child(row);
+            h_flex().flex_wrap().gap(ui::space::XS).children(choices)
+        });
+        v_flex()
+            .flex_shrink_0()
+            .p(ui::space::MD)
+            .gap(ui::space::SM)
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(ui::named_label(t!("compare-count", count = count)).font_semibold())
+            .children(kinds)
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap(ui::space::MD)
+                    .child(self.toggle(
+                        "cmp-destructive",
+                        t!("compare-destructive-only"),
+                        self.destructive_only,
+                        |t, v| t.destructive_only = v,
+                        cx,
+                    ))
+                    .child(self.toggle(
+                        "cmp-equal",
+                        t!("compare-show-equal"),
+                        self.show_equal,
+                        |t, v| t.show_equal = v,
+                        cx,
+                    )),
+            )
+    }
+
+    fn entry_row(
+        &self,
+        compared: &Compared,
+        entry: &Entry,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let &first = entry.changes.first()?;
+        let parts = || {
+            let changes = compared.migration.changes();
+            entry.changes.iter().filter_map(|&i| changes.get(i))
+        };
+        let object = &parts().next()?.object;
+        let (icon, name, kind) = match object {
+            Subject::Schema(name) => (IconName::Folder, name.clone(), "schema"),
+            Subject::Object(k) => (
+                crate::sidebar::object_icon(k.kind),
+                match k.qualifier.is_empty() {
+                    true => k.name.clone(),
+                    false => format!("{} ({})", k.name, k.qualifier),
+                },
+                k.kind.label(),
+            ),
+        };
+        let said = parts().map(describe_change).collect::<Vec<_>>().join(", ");
+        let theme = cx.theme();
+        let (danger, muted, hover) = (theme.danger, theme.muted_foreground, theme.list_hover);
+        let line = crate::theme::edge(theme.border, 0.6, cx);
+        let is_shown = self.selected.is_some_and(|i| entry.changes.contains(&i));
+        let small = |text: String| ui::named_label(text).text_size(ui::text::SM);
+        let what = (!entry.what.is_empty()).then(|| small(entry.what.clone()).text_color(muted));
+        let risks = parts().filter_map(|c| c.destructive.as_ref());
+        let risks =
+            risks.map(|why| small(t!("compare-destructive", why = why.clone())).text_color(danger));
+        let words = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(px(2.))
+            .child(
+                h_flex()
+                    .gap(ui::space::SM)
+                    .child(div().min_w_0().truncate().child(name))
+                    .child(ui::caption(kind, cx)),
+            )
+            .children(what)
+            .children(risks);
+        Some(
+            h_flex()
+                .id(("change", first))
+                .items_start()
+                .px(ui::space::MD)
+                .py(ui::space::SM)
+                .gap(ui::space::SM)
+                .border_b_1()
+                .border_color(line)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .when(is_shown, |el| el.bg(cx.theme().list_active))
+                .child(
+                    Checkbox::new(("change-tick", first))
+                        .mt(px(3.))
+                        .accessibility_label(said)
+                        .checked(compared.migration.is_ticked(first))
+                        .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                            cx.stop_propagation();
+                            this.tick(first, *on, cx);
+                        })),
+                )
+                .child(
+                    Icon::new(icon)
+                        .size_4()
+                        .mt(px(3.))
+                        .flex_shrink_0()
+                        .text_color(muted),
+                )
+                .child(words)
+                .on_click(cx.listener(move |this, _, _, cx| this.select(first, cx))),
+        )
+    }
+
+    fn change_list(&self, compared: &Compared, cx: &mut Context<Self>) -> Div {
+        let all = compared.migration.entries();
+        let changes = compared.migration.changes();
+        let group_head = |title: String, note: Option<String>, count: usize, cx: &App| {
+            ui::panel_head(cx)
+                .child(ui::named_label(title).font_semibold())
+                .children(ui::count(count, cx))
+                .child(ui::spacer())
+                .children(note)
+        };
+        // Which side holds what a drop removes.
+        let (dropped, created) = if compared.forward {
+            (t!("compare-only-left"), t!("compare-only-right"))
+        } else {
+            (t!("compare-only-right"), t!("compare-only-left"))
+        };
+        let groups = [
+            (Presence::Dropped, dropped, t!("compare-will-drop")),
+            (Presence::Created, created, t!("compare-will-create")),
+            (
+                Presence::Different,
+                t!("compare-different"),
+                t!("compare-will-change"),
+            ),
+        ];
+        let mut list = v_flex()
+            .id("compare-changes")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll();
+        for (presence, title, note) in groups {
+            let of_group = all.iter().filter(|e| e.presence == presence);
+            let rows: Vec<Stateful<Div>> = of_group
+                .filter(|e| self.is_listed(e, changes))
+                .filter_map(|e| self.entry_row(compared, e, cx))
+                .collect();
+            if !rows.is_empty() {
+                list = list
+                    .child(group_head(title, Some(note), rows.len(), cx))
+                    .children(rows);
             }
         }
-        if changes.is_empty() {
-            list = list.child("No differences.");
-        }
-        for rename in &compared.renames {
+        if !compared.renames.is_empty() {
+            let renames = compared.renames.iter().map(|r| ui::caption(r.clone(), cx));
             list = list.child(
-                div()
-                    .text_color(theme.muted_foreground)
-                    .child(rename.clone()),
+                v_flex()
+                    .p(ui::space::MD)
+                    .gap(ui::space::XS)
+                    .children(renames),
             );
         }
         if self.show_equal {
-            list = list.child(Label::new("Equal").text_color(theme.muted_foreground));
-            for name in &compared.equal {
-                list = list.child(name.clone());
-            }
+            let equal = compared
+                .equal
+                .iter()
+                .map(|name| ui::caption(name.clone(), cx));
+            list = list
+                .child(group_head(
+                    t!("compare-equal"),
+                    None,
+                    compared.equal.len(),
+                    cx,
+                ))
+                .child(
+                    v_flex()
+                        .px(ui::space::MD)
+                        .py(ui::space::SM)
+                        .gap(ui::space::XS)
+                        .children(equal),
+                );
         }
-        div()
-            .id("compare-changes")
-            .w(px(380.))
+        v_flex()
+            .w(px(LIST_WIDTH))
             .h_full()
             .flex_shrink_0()
-            .overflow_y_scroll()
-            .text_size(ui::text::SM)
+            .border_r_1()
+            .border_color(cx.theme().border)
+            .child(self.list_head(compared, all.len(), cx))
             .child(list)
+    }
+
+    /// The script of what is ticked, and what can be done with it.
+    fn script(
+        &self,
+        compared: &Compared,
+        editor: &Entity<EditorState>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let failed = compared.script.is_err();
+        let database = compared.ends().0.database.clone();
+        let entries = compared.migration.entries();
+        let is_ticked = |e: &&Entry| e.changes.iter().any(|&i| compared.migration.is_ticked(i));
+        let ticked = entries.iter().filter(is_ticked).count();
+        let bar = ui::toolbar(cx)
+            .px(ui::space::MD)
+            .gap(ui::space::SM)
+            .child(ui::named_label(t!("compare-script")).font_semibold())
+            .child(ui::caption(
+                t!(
+                    "compare-script-count",
+                    ticked = ticked,
+                    count = entries.len()
+                ),
+                cx,
+            ))
+            .child(ui::spacer())
+            .child(
+                div().debug_selector(|| "migration-copy".into()).child(
+                    Button::new("migration-copy")
+                        .small()
+                        .outline()
+                        .icon(IconName::Copy)
+                        .label(t!("compare-copy"))
+                        .disabled(failed)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(text) = this.script_text() {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+                            }
+                        })),
+                ),
+            )
+            // A snapshot or a folder has no database to run it on.
+            .children(database.map(|database| {
+                div().debug_selector(|| "migration-console".into()).child(
+                    Button::new("migration-console")
+                        .small()
+                        .outline()
+                        .icon(IconName::SquareTerminal)
+                        .label(t!("compare-open-console"))
+                        .disabled(failed)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(sql) = this.script_text() {
+                                let (database, sql) = (database.clone(), sql.to_owned());
+                                cx.emit(SchemaCompareEvent::OpenQuery { database, sql });
+                            }
+                        })),
+                )
+            }))
+            .child(
+                div().debug_selector(|| "migration-save".into()).child(
+                    Button::new("migration-save")
+                        .small()
+                        .outline()
+                        .icon(IconName::Download)
+                        .label(t!("compare-save"))
+                        .disabled(failed)
+                        .on_click(cx.listener(|this, _, window, cx| this.choose_file(window, cx))),
+                ),
+            );
+        v_flex()
+            .h(relative(SCRIPT_PART))
+            .flex_shrink_0()
+            .border_t(ui::border_width(cx))
+            .border_color(cx.theme().border)
+            .child(bar)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(Editor::new(editor).h(relative(1.))),
+            )
     }
 
     fn toggle(
         &self,
         id: &'static str,
-        label: &'static str,
+        label: String,
         on: bool,
         set: fn(&mut Self, bool),
         cx: &mut Context<Self>,
@@ -884,7 +1424,6 @@ impl SchemaCompareTab {
 /// The differences and the script of the changes ticked at the start.
 fn compare_sides(
     sides: [Loaded; 2],
-    reports: Vec<Report>,
     forward: bool,
     owners: bool,
     grants: bool,
@@ -914,13 +1453,25 @@ fn compare_sides(
         .collect();
     let migration = Migration::new(changes);
     let equal = equal_objects(&from.model, &to.model, &migration);
+    let unread = match (&left.unread[..], &right.unread[..]) {
+        (one, []) | ([], one) => one.to_vec(),
+        // Both can have a file of the same name.
+        (left, right) => {
+            let of = |side, lines: &[String]| -> Vec<String> {
+                let line =
+                    |what: &String| t!("compare-unread-of", side = side, what = what.clone());
+                lines.iter().map(line).collect()
+            };
+            [of("left", left), of("right", right)].concat()
+        }
+    };
     let mut compared = Compared {
         sides,
         forward,
         migration,
         renames: suggestions,
         equal,
-        reports,
+        unread,
         script: Ok(String::new()),
         time: chrono::Local::now()
             .format("%Y-%m-%d %H:%M %:z")
@@ -951,167 +1502,80 @@ impl Render for SchemaCompareTab {
             };
             editor.update(cx, |e, cx| e.set_value(text, window, cx));
         }
-        let theme = cx.theme().clone();
-        let forward = self.forward;
-        let direction = |label: &'static str, to: bool, cx: &mut Context<Self>| {
-            Button::new(label)
-                .xsmall()
-                .ghost()
-                .selected(forward == to)
-                .label(label)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_direction(to, cx)))
-        };
-        let controls = h_flex()
-            .gap_2()
-            .items_center()
-            .child(direction("Left becomes right", true, cx))
-            .child(direction("Right becomes left", false, cx))
-            .child(self.toggle("cmp-owners", "Owners", self.owners, |t, v| t.owners = v, cx))
-            .child(self.toggle("cmp-grants", "Grants", self.grants, |t, v| t.grants = v, cx))
-            .child(self.toggle(
-                "cmp-destructive",
-                "Destructive only",
-                self.destructive_only,
-                |t, v| t.destructive_only = v,
-                cx,
-            ))
-            .child(self.toggle(
-                "cmp-equal",
-                "Show equal objects",
-                self.show_equal,
-                |t, v| t.show_equal = v,
-                cx,
-            ))
-            .child(
-                Button::new("compare")
-                    .small()
-                    .primary()
-                    .label("Compare")
-                    .disabled(self.busy.is_some())
-                    .on_click(cx.listener(|this, _, _, cx| this.compare(cx))),
-            )
-            .when(self.busy.is_some(), |row| {
-                let what = self
-                    .reading
-                    .as_ref()
-                    .map_or_else(String::new, |(name, _)| format!(" {name}"));
-                row.child(format!("Reading{what}…")).child(
-                    Button::new("compare-cancel")
-                        .small()
-                        .label("Cancel")
-                        .with_variant(crate::ui::destructive(cx))
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-                )
-            });
-        let message = self.message.clone().map(|m| match m {
-            Ok(text) => Label::new(text).text_color(theme.muted_foreground),
-            Err(text) => Label::new(text).text_color(theme.danger),
+        let message = self.message.clone().map(|m| {
+            let (severity, text) = match m {
+                Ok(text) => (Severity::Success, text),
+                Err(text) => (Severity::Error, text),
+            };
+            ui::message(severity, text, None, cx)
         });
-        let mut root = v_flex()
+        let compared = self.compared.take();
+        let unread = compared.as_ref().map_or(&[][..], |c| &c.unread);
+        let unread = (!unread.is_empty()).then(|| {
+            let title = t!("compare-unread", count = unread.len());
+            let lines = unread.join("\n");
+            div()
+                .id("compare-reports")
+                .debug_selector(|| "compare-reports".into())
+                .max_h(px(110.))
+                .overflow_y_scroll()
+                .child(ui::message(Severity::Warning, title, Some(lines), cx))
+        });
+        let messages = (message.is_some() || unread.is_some()).then(|| {
+            v_flex()
+                .flex_shrink_0()
+                .px(ui::space::MD)
+                .pt(ui::space::MD)
+                .pb(ui::space::MD)
+                .gap(ui::space::SM)
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .children(message)
+                .children(unread)
+        });
+        let root = v_flex()
             .size_full()
-            .p_2()
-            .gap_2()
-            .child(self.side_row(0, cx))
-            .child(self.side_row(1, cx))
-            .child(controls)
-            .children(message);
-        let Some(compared) = self.compared.take() else {
-            return root.into_any_element();
+            .child(self.setup(cx))
+            .children(messages);
+        let Some(compared) = compared else {
+            // While it reads, the line above says so.
+            let start = (self.busy.is_none() && self.message.is_none()).then(|| {
+                let (title, body) = (t!("compare-start"), t!("compare-start-hint"));
+                ui::empty_state(title, body, Vec::new(), cx)
+            });
+            return root.children(start).into_any_element();
         };
-        let unread: Vec<&Report> = compared
-            .reports
-            .iter()
-            .filter(|r| r.kind == ReportKind::Unsupported)
-            .collect();
-        if !unread.is_empty() {
-            let mut list = v_flex().child(format!(
-                "{} statement(s) of the files were not read, so differences below may be wrong:",
-                unread.len()
-            ));
-            for r in unread {
-                list = list.child(format!(
-                    "{}:{}: {} — {}",
-                    r.file, r.line, r.message, r.statement
-                ));
-            }
-            root = root.child(
-                div()
-                    .id("compare-reports")
-                    .max_h(px(90.))
-                    .overflow_y_scroll()
-                    .text_size(ui::text::SM)
-                    .text_color(theme.warning)
-                    .child(list),
-            );
-        }
-        let failed = compared.script.is_err();
-        let database = compared.ends().0.database.clone();
-        let toolbar = h_flex()
-            .gap_2()
-            .items_center()
-            .child(format!(
-                "Migration script: {} of {} changes",
-                compared.migration.count(),
-                compared.migration.changes().len()
-            ))
-            .child(ui::spacer())
-            .child(
-                Button::new("migration-copy")
-                    .xsmall()
-                    .label("Copy SQL")
-                    .disabled(failed)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(text) = this.script_text() {
-                            cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
-                        }
-                    })),
-            )
-            .child(
-                Button::new("migration-console")
-                    .xsmall()
-                    .label("Open in console")
-                    // A snapshot or a folder has no database to run it on.
-                    .disabled(failed || database.is_none())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let (Some(database), Some(sql)) = (database.clone(), this.script_text())
-                        {
-                            let sql = sql.to_owned();
-                            cx.emit(SchemaCompareEvent::OpenQuery { database, sql });
-                        }
-                    })),
-            )
-            .child(
-                Button::new("migration-save")
-                    .xsmall()
-                    .label("Save to file…")
-                    .disabled(failed)
-                    .on_click(cx.listener(|this, _, window, cx| this.choose_file(window, cx))),
-            );
+        let is_equal = compared.migration.changes().is_empty();
+        let shown = v_flex().flex_1().min_w_0().h_full();
+        let shown = match is_equal {
+            true => shown.child(ui::empty_state(
+                t!("compare-no-differences"),
+                t!("compare-no-differences-hint"),
+                Vec::new(),
+                cx,
+            )),
+            false => shown
+                .child(div().flex_1().min_h_0().children(self.diff.clone()))
+                .child(self.script(&compared, &editor, cx)),
+        };
         let changes = self.change_list(&compared, cx);
         self.compared = Some(compared);
         root.child(
             h_flex()
                 .flex_1()
                 .min_h_0()
-                .gap_2()
-                .items_start()
+                .items_stretch()
                 .child(changes)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .children(self.diff.clone()),
-                ),
-        )
-        .child(toolbar)
-        .child(
-            div()
-                .h(px(220.))
-                .flex_shrink_0()
-                .child(Editor::new(&editor).h(gpui_kit::relative(1.))),
+                .child(shown),
         )
         .into_any_element()
+    }
+}
+
+fn kind_of(object: &Subject) -> Option<ObjectKind> {
+    match object {
+        Subject::Object(k) => Some(k.kind),
+        Subject::Schema(_) => None,
     }
 }
 
@@ -1139,6 +1603,11 @@ mod testing {
             });
         }
 
+        pub fn set_database_for_test(&mut self, side: usize, cx: &mut Context<Self>) {
+            self.inputs[side].kind = Kind::Database;
+            cx.notify();
+        }
+
         pub fn compare_for_test(&mut self, cx: &mut Context<Self>) {
             self.compare(cx);
         }
@@ -1158,6 +1627,46 @@ mod testing {
                 .enumerate()
                 .map(|(i, c)| (describe_change(c), m.is_ticked(i)))
                 .collect()))
+        }
+
+        /// What of the folders is not in the comparison.
+        pub fn reports_for_test(&self) -> Vec<String> {
+            self.compared
+                .as_ref()
+                .map_or_else(Vec::new, |c| c.unread.clone())
+        }
+
+        /// The DDL sources offered.
+        pub fn sources_for_test(&self) -> Vec<String> {
+            self.sources.iter().map(SavedFolder::label).collect()
+        }
+
+        /// Chooses `profile`, which must be among the DDL sources offered.
+        pub fn set_source_for_test(
+            &mut self,
+            side: usize,
+            profile: &ConnectionProfile,
+            cx: &mut Context<Self>,
+        ) {
+            let row = self
+                .sources
+                .iter()
+                .position(|s| s.profile.id == profile.id)
+                .expect("a DDL source of the list");
+            self.inputs[side].kind = Kind::Source;
+            let select = self.inputs[side].source.clone();
+            cx.windows()[0]
+                .update(cx, |_, window, cx| {
+                    select.update(cx, |s, cx| {
+                        s.set_selected_index(Some(IndexPath::new(row)), window, cx);
+                    });
+                })
+                .expect("a window");
+        }
+
+        /// Set when the comparison that is running is told to stop.
+        pub fn stopped_for_test(&self) -> Option<std::sync::Arc<AtomicBool>> {
+            self.busy.as_ref().map(|(stop, _)| stop.0.clone())
         }
 
         pub fn tick_all_for_test(&mut self, cx: &mut Context<Self>) {
@@ -1181,5 +1690,25 @@ mod testing {
         pub fn set_direction_for_test(&mut self, forward: bool, cx: &mut Context<Self>) {
             self.set_direction(forward, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_report_about_no_file_is_only_its_message() {
+        let mut report = Report {
+            kind: ReportKind::Unsupported,
+            file: String::new(),
+            line: 0,
+            message: "a refers to b, which no file defines".to_owned(),
+            statement: String::new(),
+        };
+        assert_eq!(report_text(&report), report.message);
+        report.file = "c.sql".to_owned();
+        report.message = "it is not UTF-8 text".to_owned();
+        assert_eq!(report_text(&report), "c.sql: it is not UTF-8 text");
     }
 }

@@ -39,7 +39,7 @@ The corpus gate found one gap, fixed in this phase: CockroachDB's `:::` type ann
   `libpg_query` (a C build with clang) and the external corpus. Not implemented.
 - **24 CPU-hours of fuzzing.** The three targets (`fuzz/`: lexer, parser, formatter) compile on
   stable, but running them needs `cargo-fuzz` on nightly, which this machine lacks. They have not
-  been run. The nightly workflow runs each for five minutes; the stable test
+  been run. The weekly workflow runs each for five minutes; the stable test
   `damaged_corpus_files_keep_the_invariants` exercises the same properties on damaged corpus files
   in every `cargo test`.
 

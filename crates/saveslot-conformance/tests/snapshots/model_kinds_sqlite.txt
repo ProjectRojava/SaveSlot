@@ -1,6 +1,6 @@
 schema main (Sources)
   table account
-    column id INTEGER not null
+    column id INTEGER
     column region_id INTEGER
     column email TEXT not null
     column balance REAL default 0
@@ -14,7 +14,7 @@ schema main (Sources)
     column msg TEXT
     column rowid INTEGER not null hidden
   table region
-    column code INTEGER not null
+    column code INTEGER
     column name TEXT not null
     constraint region_pkey PrimaryKey: PRIMARY KEY ("code")
   view rich_account

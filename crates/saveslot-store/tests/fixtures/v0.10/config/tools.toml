@@ -1,0 +1,13 @@
+version = 1
+needs = "0.10.0"
+
+[[tool]]
+name = "Format"
+program = "pg_format"
+arguments = ["$FILE", "--host=$DATASOURCE_HOST"]
+folder = "$FILE_DIR"
+output = "console"
+
+[[tool]]
+name = "Lint"
+program = "/usr/bin/lint"

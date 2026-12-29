@@ -12,7 +12,7 @@ struct Tok {
     range: Range<usize>,
 }
 
-pub(super) struct Cursor<'a> {
+pub(crate) struct Cursor<'a> {
     text: &'a str,
     toks: Vec<Tok>,
     at: usize,
@@ -21,7 +21,7 @@ pub(super) struct Cursor<'a> {
     engine: EngineKind,
 }
 
-pub(super) type Parsed<T> = Result<T, String>;
+pub(crate) type Parsed<T> = Result<T, String>;
 
 impl<'a> Cursor<'a> {
     pub fn new(text: &'a str, engine: EngineKind) -> Self {
@@ -59,6 +59,13 @@ impl<'a> Cursor<'a> {
 
     fn word_at(&self, i: usize) -> &'a str {
         self.toks.get(i).map_or("", |t| self.slice(&t.range))
+    }
+
+    /// Where the next token starts in the text: past the comments before it.
+    pub fn start(&self) -> usize {
+        self.toks
+            .get(self.at)
+            .map_or(self.text.len(), |t| t.range.start)
     }
 
     pub fn done(&self) -> bool {
@@ -117,18 +124,14 @@ impl<'a> Cursor<'a> {
                 .unwrap_or_default()
         };
         let name = match tok.kind {
+            // SQLite's `[name]` ends at the first bracket, so it doubles nothing.
+            TokenKind::QuotedIdent if text.starts_with('[') => inner().to_owned(),
             TokenKind::QuotedIdent if text.starts_with('`') => inner().replace("``", "`"),
             TokenKind::QuotedIdent => inner().replace("\"\"", "\""),
             TokenKind::Word if self.keep_case() => text.to_owned(),
             TokenKind::Word => text.to_ascii_lowercase(),
             // SQLite accepts `'name'` where a name is meant.
             TokenKind::String if self.engine == EngineKind::Sqlite => inner().replace("''", "'"),
-            _ if self.engine == EngineKind::Sqlite && text == "[" => {
-                self.at += 1;
-                let name = self.until_symbol("]");
-                self.expect("]")?;
-                return Ok(name.to_owned());
-            }
             _ => return Err(format!("expected a name at {text:?}")),
         };
         self.at += 1;
@@ -179,14 +182,6 @@ impl<'a> Cursor<'a> {
                 ")" | "]" => depth -= 1,
                 _ => {}
             }
-            self.at += 1;
-        }
-        self.span(first, self.at)
-    }
-
-    pub fn until_symbol(&mut self, symbol: &str) -> &'a str {
-        let first = self.at;
-        while !self.done() && self.peek() != symbol {
             self.at += 1;
         }
         self.span(first, self.at)

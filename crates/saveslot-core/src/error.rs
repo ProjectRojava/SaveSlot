@@ -12,6 +12,8 @@ pub enum ConnectErrorKind {
     Timeout,
     TlsHandshake(String),
     TlsVerify(String),
+    /// TLS is required and the server has none.
+    TlsNotOffered,
     AuthFailed,
     DatabaseNotFound,
     TooManyConnections,
@@ -30,6 +32,7 @@ impl ConnectErrorKind {
             ConnectErrorKind::Timeout => "Connection timed out",
             ConnectErrorKind::TlsHandshake(_) => "TLS handshake failed",
             ConnectErrorKind::TlsVerify(_) => "Certificate not trusted",
+            ConnectErrorKind::TlsNotOffered => "The server does not offer TLS",
             ConnectErrorKind::AuthFailed => "Authentication failed",
             ConnectErrorKind::DatabaseNotFound => "Database not found",
             ConnectErrorKind::TooManyConnections => "Too many connections",
@@ -57,6 +60,7 @@ impl ConnectErrorKind {
             ConnectErrorKind::TlsVerify(c) => format!(
                 "The server certificate is not trusted ({c}). If you use CockroachDB Cloud, download the CA cert and set it under TLS → CA file."
             ),
+            ConnectErrorKind::TlsNotOffered => "This connection requires TLS. Turn TLS on at the server, or choose a less strict TLS mode for this connection, which would then not be encrypted.".into(),
             ConnectErrorKind::AuthFailed => match flavor {
                 Some(ServerFlavor::Cockroach) => "Wrong user or password. Note that insecure CockroachDB clusters do not accept passwords: use no password and TLS mode `disable`.".into(),
                 _ => "Wrong user name or password.".into(),

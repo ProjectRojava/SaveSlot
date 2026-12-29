@@ -78,7 +78,8 @@ impl GuardClass {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// From the least careful to the most.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum GuardAction {
     Allow,
     Confirm,
@@ -252,6 +253,23 @@ impl GuardRules {
                         .is_some()
                 })
         });
+    }
+
+    /// Whether some statement is let through here with less asking than by `other`.
+    pub fn allows_more_than(&self, other: &GuardRules) -> bool {
+        let tags = [EnvTag::Prod, EnvTag::Staging, EnvTag::Dev, EnvTag::None];
+        let rules = self.overrides.keys().chain(other.overrides.keys());
+        rules.into_iter().any(|(tag, class)| {
+            tags.into_iter()
+                .filter(|t| tag_key(*t) == *tag)
+                .any(|t| self.action(t, *class) < other.action(t, *class))
+        })
+    }
+
+    /// Whether some statement is let through with less asking when the tag goes from `was` to `is`.
+    pub fn loosens(&self, was: EnvTag, is: EnvTag) -> bool {
+        let mut classes = GuardClass::CONFIGURABLE.into_iter();
+        classes.any(|c| self.action(is, c) < self.action(was, c))
     }
 
     pub fn action(&self, tag: EnvTag, class: GuardClass) -> GuardAction {

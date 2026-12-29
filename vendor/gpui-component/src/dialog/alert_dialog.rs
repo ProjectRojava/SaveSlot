@@ -1,6 +1,6 @@
 use gpui::{
-    AnyElement, App, ClickEvent, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
-    StyleRefinement, Styled, Window, prelude::FluentBuilder as _,
+    AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement, Pixels,
+    RenderOnce, SharedString, StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _,
 };
 use gpui_base::LogicalStyledExt as _;
 
@@ -362,12 +362,16 @@ impl AlertDialog {
             .children(self.children)
             .when(!has_footer, |this| {
                 // Default footer for AlertDialog if user doesn't provide one, with OK and optional Cancel button
+                // SaveSlot patch (ADR-013): a key context, so that Enter can be left to the button
+                // that has the focus. The dialog binds it to OK whichever that is.
                 this.footer(
-                    DialogFooter::new()
-                        .when(button_props.is_cancel_shown(), |this| {
-                            this.child(button_props.render_cancel(window, cx))
-                        })
-                        .child(button_props.render_ok(window, cx)),
+                    div().key_context("AlertDialogButtons").child(
+                        DialogFooter::new()
+                            .when(button_props.is_cancel_shown(), |this| {
+                                this.child(button_props.render_cancel(window, cx))
+                            })
+                            .child(button_props.render_ok(window, cx)),
+                    ),
                 )
             })
     }

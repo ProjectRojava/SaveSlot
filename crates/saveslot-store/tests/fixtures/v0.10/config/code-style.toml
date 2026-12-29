@@ -1,0 +1,17 @@
+# mine
+keyword_case = "lower"
+identifier_case = "lower"
+function_case = "upper"
+indent_size = 2
+comma_position = "leading"
+boolean_operator_position = "trailing"
+max_line_width = 80
+align_aliases = true
+align_set_equals = true
+blank_lines_between_statements = 2
+
+[wrap]
+select_list = "always"
+where = "never"
+join = "always"
+values = "never"

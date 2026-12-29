@@ -165,9 +165,14 @@ fn password_login_and_default_privileges(
         let rt = Arc::new(DriverRuntime::with_defaults().unwrap());
         let admin = common::connect_url(&rt, &url).await.unwrap();
         exec(&admin, &format!("DROP TABLE IF EXISTS public.{table}")).await;
-        let _ = admin
-            .execute(&format!("DROP OWNED BY {role}"), ExecOptions::default())
-            .await;
+        // Left by a run that was interrupted. On CockroachDB `DROP OWNED` keeps default privileges,
+        // and the role cannot be dropped while it has any.
+        for undo in [
+            format!("ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM {role}"),
+            format!("DROP OWNED BY {role}"),
+        ] {
+            let _ = admin.execute(&undo, ExecOptions::default()).await;
+        }
         exec(&admin, &format!("DROP ROLE IF EXISTS {role}")).await;
         exec(&admin, &format!("CREATE ROLE {role} LOGIN")).await;
         let password = "phase15-Sup3r secret!";

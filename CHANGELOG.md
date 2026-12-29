@@ -4,21 +4,169 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Changed
+
+- The source of a function, procedure, trigger or rule has an **Edit…** button, so the editor and **Record run…** are one click away.
+- Notices appear in the lower right, clear of the toolbar and tabs.
+- The menu and the shortcut list say **New query console**, as the button does.
+
 ### Fixed
 
-- PostgreSQL: loading a schema no longer fails with "could not open relation with OID" when someone drops a table at that moment.
-- CockroachDB: loading a schema no longer fails with "function is being dropped" when a function is dropped at that moment.
-- PostgreSQL and CockroachDB: a schema change that replaces a view in place now also takes away the privileges, grant options and comment the new view should not have. Before, they stayed.
-- SQLite: formatting no longer breaks a name in backticks right after an operator, such as ``a=`b` ``.
-- Formatting a `WITH` query you have not finished no longer adds an empty line each time.
+- **Commit and close** keeps the tab open when the commit fails or is not confirmed, and says so. Before, the changes could be lost without a word.
+- When SaveSlot asks about an open transaction, Enter cancels instead of rolling back.
+- A transaction that has already failed is no longer offered **Commit and close**.
+- The results of **Run in transaction and roll back** say **rolled back**, instead of looking like a real change.
+- When a connection requires TLS and the server has none, the error's headline says so.
+- A table keeps its row estimate, and scrolls through all its rows, after you clear a filter.
+- Sorting with `NULLS FIRST` or `NULLS LAST` says these are not supported, instead of blaming `ASC` or `DESC`.
+- Notices about one connection go away when you disconnect.
+- Screen readers announce the connections and folders in the list, the fields of the connection form by their names, and the tab close buttons.
+- Query history and console drafts are written into `saveslot.db` when you quit, so a copy of that file holds them.
+- A long error message wraps instead of running off the window.
+- A result with one row is labelled "1 row", not "1 rows".
+- Typing in a table's **ORDER BY** field with a cell selected stays in the field, instead of jumping into the cell.
+- The **ORDER BY** field suggests only column names, `ASC` and `DESC`, which are all it accepts.
 
 ### Internal
 
+- Tests for the findings of the 0.10.0 check.
+- ADR-108: when a tab with an open transaction closes.
+- Results of checking 0.10.0 in a real window, with what was not run (`docs/testing/results-0.10.0.md`).
+
+## [0.10.0] - 2026-12-29
+
+SaveSlot 0.10 is about fitting in: bring your connections from another tool, keep its shortcuts, run your own programs, and take your setup to another computer. It also compares databases with folders of SQL files, steps through PL/pgSQL functions, and makes schema compare safer.
+
+**Before you update:** SaveSlot 0.9 cannot read connections saved by this version. If you go back, 0.9 renames the file, which is kept, and starts with an empty list. It also cannot open model snapshots saved by this version; this version opens those of 0.9.
+
+**Check old scripts:** a schema compare script made with 0.7.0 to 0.9.0 could delete things you had not ticked, such as a column or partition with its data, a constraint or a key. Check such scripts before you run them, or make them again.
+
+### Added
+
+- **Import connections** from DBeaver, DataGrip and Beekeeper Studio. You see what was found and what does not come along before anything is saved. Passwords are never read; SaveSlot asks when you connect.
+- **Keymaps:** choose shortcuts in the style of SaveSlot, DataGrip or VS Code in Settings → Keymap, and change any of them by pressing the keys. SaveSlot tells you what else uses them.
+- **Run configurations:** save how you run a script (data source, database, schema, transaction mode and parameter values), then run it again from the title bar or search. Keep it on this computer or share it in the workspace; passwords and tokens are never saved.
+- **DDL folders:** open a folder of `.sql` files as a data source to browse it, write SQL against it and compare it with a database. Nothing in it runs.
+- **Record a PL/pgSQL run (PostgreSQL):** run a function once, then step through it forwards and backwards with breakpoints, variables and the call stack. Nothing to install on the server, and everything the run did is undone.
+- **External tools:** run your own programs on the file, selection or data source in front of you. Set them up in Settings → External tools.
+- **Export and import settings:** take your settings, shortcuts, themes, templates, tools and connections to another computer in one file, without passwords. An import shows what it would change and never deletes anything of yours.
+- Two themes with high contrast, and your own **SQL colours** in Settings → Editor. Your own theme files show as soon as you save them.
+- PostgreSQL 19 and MariaDB 12.3 are supported. The editor knows PostgreSQL's new `ON CONFLICT … DO SELECT` and `IGNORE NULLS`, and says so when your server is too old for them.
+- When a newer version of SaveSlot saved your files, SaveSlot now stops and tells you which version you need. It changes nothing.
+- SaveSlot warns you when it cannot keep the text of your consoles and unsaved files for the next start, so you can save it first.
+
+### Changed
+
+- PostgreSQL: importing a file and copying rows into a table is more than twice as fast.
+- Large query results take less memory.
+- PostgreSQL and CockroachDB: with the log level `debug`, SaveSlot no longer writes the statements you run and their values to the log.
+- Your own shortcuts are now in `keymap.toml`, and SaveSlot moves the ones you have there. Each now works only where its command does, so it no longer takes a key away from typing.
+- Shortcuts: on macOS, Replace is now Cmd+Alt+F. On Windows and Linux, query history is now Ctrl+Alt+H, and Replace keeps Ctrl+H.
+- Questions such as "Discard your changes?": Enter now presses the button that has the focus, which is Cancel at first. Press Tab, then Enter, to confirm.
+- Schema compare is easier to read: it says which side the script changes, groups the changes by kind of object, and lists files it could not read.
+- Theme set to System: SaveSlot now changes between light and dark when your system does. It tells you when the theme you chose is missing.
+- Some commands in Find action have clearer names, such as "Show file history" and "Toggle query history".
+- Search no longer lists long names that only happen to have your letters somewhere: they now have to start at the beginning of a word.
+
+### Fixed
+
+- **Schema compare makes only the changes you tick.** Ticking a change also ticks what it needs. If a script would delete something else, SaveSlot writes none and says what to tick.
+- Schema compare no longer loses triggers, indexes, privileges or comments when a view, a materialized view or a partition is replaced, and names tables in other schemas that would lose data.
+- Schema compare finds a changed constraint, key or unique index also when it has another name, and never drops it without its new version.
+- PostgreSQL: dropping a column no longer deletes it, with its data, from the tables that inherit from that table (`INHERITS`).
+- MySQL and MariaDB: schema compare scripts no longer stop halfway at foreign keys and their indexes.
+- SQLite: schema compare and the table dialog show whether a key column can hold NULL, keep triggers, and no longer replace NULLs in an `INTEGER PRIMARY KEY DESC` column. A snapshot from an older version can show this as a difference.
+- CockroachDB, MySQL and MariaDB: renaming a column of a unique key in the table dialog keeps the key's index as it was.
+- CockroachDB: SaveSlot tells you before running a change when the server cannot change a column's type, and what to do instead.
+- CockroachDB: stopping a statement no longer sometimes stops the next one too.
+- MySQL and MariaDB: choosing a schema in the SQL editor works, and a file mapped to a schema runs in it. Before, SaveSlot said it was set, but the file ran in the old one.
+- A file mapped to a schema does not run when that schema cannot be set. SaveSlot shows why.
+- MySQL: schemas load again on the newest MySQL 9 releases.
+- PostgreSQL and CockroachDB: loading a schema no longer fails when someone drops a table or a function at that moment.
+- MySQL and MariaDB: connecting through a proxy works on a connection without TLS.
+- MySQL: importing or copying rows into a MyISAM table works on servers with GTID checks, which newer MySQL 9 releases have. Before, only the first row arrived.
+- Workspaces: saving a second data source no longer damages the workspace file, and one that this version cannot read is left out by name.
+- Workspaces: a web address with a key in it, such as `?apikey=…`, is refused like one with a password. A parameter named like a password or a key (`:key`, `:pin`, `:access_key`) is hidden while you type and never remembered or saved.
+- The editor no longer shows false problems for `INSERT` statements ("Column is ambiguous") and for some PL/pgSQL functions.
+- Formatting keeps a comment behind a comma or an opening bracket on its line, no longer adds empty lines to an unfinished query, and no longer changes minus signs before a comment (MySQL and MariaDB) or names in backticks (SQLite).
+- Extractor templates: `quote_ident` uses backticks on MySQL and MariaDB, and `csv_escape` accepts `delimiter=";"` as documented.
+- Dump and restore: a message with characters that are not valid text no longer stops the program halfway.
+- MySQL, MariaDB and SQLite: editing a table no longer asks you to confirm again when only an unrelated table, view or trigger changed.
+- After you discard edits in a query result, disconnecting or closing the tab no longer asks about them again.
+- Shortcuts that did nothing now work: folding and unfolding everything and block comments (macOS and Linux), "Go to file" in the SQL editor, and an action you choose with Enter in the search. They keep working when the part of the window you were in goes away.
+- Tooltips, hints and filter fields show the shortcuts that are really in use.
+- Your own themes: buttons can be read when the theme names no colour for their text, and nothing of the theme before stays behind.
+- Screen readers now read every field name in forms and dialogs, and every row of lists such as sessions, jobs and search results. The connection list and the explorer are not read yet.
+- Comparing two texts: long lines wrap, and the right side lines up under its heading.
+- Linux: another program can no longer cut SaveSlot off from the keychain and file dialogs until a restart.
+- Docs: the rule names in the table on the Inspections page now lead to their descriptions.
+
+### Internal
+
+- Version 0.10.0, without a release candidate before it (`docs/phases/v0.10/phase-18-release.md`).
+- The README says when paging is slow: far jumps, and tables and views without a key.
+- The test of default privileges cleans up after a run that was interrupted.
+- Design and build plan for loading more rows of a query result, planned for v0.11 (`docs/superpowers/specs/2026-12-29-load-more-results-design.md`).
+- Design, mockup and build plan for the website, planned for v0.11: a landing page with a table to try, and the user docs built with mdBook (`docs/superpowers/specs/2026-12-28-website-design.md`).
+- CI tests macOS on an Intel runner, because jobs for Apple silicon runners were often cancelled before they started. Release builds stay on Apple silicon.
+- `scripts/trim-target.sh` caps `target/` at 40 GB, and runs when a Claude Code agent finishes.
+- Performance of v0.10 against every budget, with the two that led to a faster or smaller result, and a new budget for CSV imports: three times as long as `psql \copy` (`docs/perf/v0.10.md`). Making them faster is a priority for v0.11 (phase 21.5). `measure_tests.rs`, `soak_tests.rs` and `import_perf.rs` measure what had no number; `--perf` also times the start and the tree.
+- Security review of what is new in v0.10, with its findings fixed: secret parameter names, names a tool could take for an option, statements in debug logs, and what an import shows and leaves alone.
+- ADR-107: what stays stable from v0.10 (files, action names, extractor templates, flags). Example files of v0.10 of every kind and a list of action names are now tests. On Windows the test gives the example run a path with a drive.
+- Updated dependencies. SaveSlot is built with one TLS library (`ring`) only, map tiles included. `zbus` 5.19.1 fixes RUSTSEC-2026-0724 (Linux).
+- The late-cancel tests open their sessions one at a time: CockroachDB can give sessions opened at the same instant the same cancel key (ADR-099).
+- The plan for the v0.10 release (phase 18) covers what exists today. Signing, automatic updates, package managers and the documentation site move to a later version.
+- Reworked after a look at every v0.10 screen: problems of a DDL folder, the Keymap page and its box, the **Run** menu, connection import, settings export and import, recorded runs, edited cells in high contrast and the quit question. `ui.rs` has the shared pieces: `panel`, `rows`, `message`, `segments`, `key_caps`.
+- Recorded runs: the decision (ADR-106), the copy in `saveslot-lang::recording`, the stepping in `saveslot-core::recording`, the run in `saveslot-pg::record`. The weekly check runs them on PostgreSQL 14 to 19.
+- Small points from the reviews of phases 17k and 17l: exact text in an import's "Look at these first", unknown keys inside a connection are named, Windows finds tools with a dot in their name and has tests that run one, breakpoints beside blank lines, scrolling a recording's lists by keyboard, and a speed test for long routines.
+- Design and build plan for recording a PL/pgSQL run and stepping through it, instead of a debugger that needs a server extension (`docs/superpowers/specs/2026-12-27-routine-recording-design.md`, `docs/superpowers/plans/2026-12-27-routine-recording.md`).
+- Design, build plan and decisions (ADR-104, ADR-105) for external tools and the settings archive (`docs/superpowers/specs/2026-12-26-external-tools-and-settings-archive-design.md`).
+- External tools and the archive are in `saveslot-core::external_tool` and `saveslot-core::archive`; `saveslot-store::archive` compares and writes. Workspaces and the archive share one list of what a foreign connection may not bring unseen (`saveslot-core::careful`).
+- Draft plan for v0.12: SSH tunnels, cloud sign-in and a live server overview (`docs/phases/v0.12/`).
+- Design and build plan for run configurations (`docs/superpowers/specs/2026-12-26-run-configurations-design.md`), the decision (ADR-101) and the user pages.
+- Design and build plan for run configurations that keep their own script (`docs/superpowers/specs/2026-12-26-run-configuration-scripts-design.md`).
+- Run configurations no longer name consoles (`Script::Console` is gone, ADR-101). An entry of a development build that does is listed without a script.
+- Run configurations: the model, the file form and the rules for shared ones in `saveslot-core::run_config`, the two `run.toml` files, the list with what is wrong with each entry, a tab that runs with their settings, the way there from the main window, the title bar menu, search entries and commands, and the edit dialog. Tests run one on a second machine and compare a run with one by hand on every server.
+- Design, build plan and decision (ADR-103) for high-contrast themes, live theme files and own SQL colours (`docs/superpowers/specs/2026-12-26-themes-design.md`).
+- Every tint, environment colour and folder colour comes from `theme::tint`, `theme::env_color` and `theme::folder_color`, and every faded border from `theme::edge`, which keep the high-contrast themes readable. Tests check their contrast.
+- Design and build plan for importing connections from DBeaver, DataGrip and Beekeeper Studio (`docs/superpowers/specs/2026-12-26-import-connections-design.md`).
+- ADR-102: how connections of other tools are imported. `saveslot-core::foreign` reads the formats, `saveslot-store::foreign` finds the files. `saveslot-core` now depends on `roxmltree`, which was already built.
+- Windows: a test of the DataGrip import compares paths as paths.
+- CockroachDB: a schema read that meets a function being dropped now pauses between its attempts (ADR-095). On a slow disk, five quick ones were not enough, which failed CI once.
+- Git ignores the `.DS_Store` files that Finder writes on macOS.
+- Run button in the title bar: a double-click no longer also resizes the window.
+- Run configurations dialog: Enter presses the button that has the focus. The dialog took it for Save, so **Cancel** saved and **Save and run** did not run.
+- Design and build plan for keymaps (`docs/superpowers/specs/2026-12-26-keymaps-design.md`), the decision (ADR-100) and the user page (`docs/user/customization.md`), whose tables a test compares with the presets.
+- Keymaps: areas, commands, key sequences, the file form and the table of shortcuts in `saveslot-core::keymap`. The app makes all its shortcuts from that table, and tests compare it with what GPUI runs.
+- Vendored `Kbd` shows every step of a shortcut (ADR-013).
+- The code passes clippy on Windows again: an import that only a Unix test uses is now Unix-only.
+- Docs: what schema compare does not name with `INHERITS` and partitions, a CockroachDB table with indexes inside, and what changing a shared DDL folder does.
+- ADR-099: a CockroachDB cancel can arrive after its connection closed. Tests use a relay that delivers it late.
+- The object model (version 7) holds what is below each PostgreSQL table in any schema, and version 6 is still read (ADR-098).
+- UI tests fail when two labels on screen share an id, which also made debug builds panic while a screen reader was connected.
+- Live and unit tests for the index behind a foreign key that stays, moves or goes, on MySQL and MariaDB (ADR-083).
+- Tests for which workspace files are written over at format 2 and 3.
+- DDL folders, from the final review: files other than `.sql` do not cause a read, a folder shows its dialect's icon, and compare refuses a relative path and says what to do about another schema.
+- DDL folders, SQLite: only a table or view, not a trigger, gives a foreign key the spelling of its table.
+- DDL folders (ADR-097): a session without a server that refuses to run anything, one `RUNS_STATEMENTS` capability, and one folder reader shared with schema compare that says where each object is defined.
+- DDL folders are saved in `connections.toml` (now version 2) and `workspace.toml` (format 2 only when it holds one). Design and plan are in `docs/superpowers/`.
+- Release notes on GitHub leave out the changelog's Internal section.
+- `CLAUDE.md`: changelog entries are short, written for the end user, and link the related GitHub issue.
+- Design and build plan for newer files and weekly tests (`docs/superpowers/specs/2026-12-24-newer-files-and-weekly-tests-design.md`).
+- The slow CI checks run weekly (`weekly.yml`) instead of nightly, and test each PostgreSQL and CockroachDB version once.
+- Tests open real files from every release since 0.3 and check that nothing is lost.
+- Local files now record which release first reads their format (`needs`). A file in a newer format is never renamed or overwritten.
+- Every pull request compares 8 random schema pairs on PostgreSQL 15 to 18 and CockroachDB.
+- v0.10 plan: the unfinished part of Phase 17 (17f–17l) moved to `docs/phases/v0.10/`.
 - ADR-095: a catalog read is repeated when an object was dropped while it ran.
-- The two tests that run a fake `pg_dump` and `psql` no longer fail now and then on Linux ("Text file busy"): a program started by one test could briefly hold the other's script open for writing.
+- The tests with a fake `pg_dump` and `psql` no longer fail now and then on Linux.
 - The code passes the stricter lints of Rust 1.101, which CI now uses.
-- The nightly fuzz job runs again: it was built with stable Rust, which cannot fuzz, so it failed before it started.
-- The explain test no longer fails now and then on CockroachDB: it uses a session of its own, as query tabs do. The search cancel test no longer fails now and then: another test dropped the view it was searching.
+- The fuzz job runs again; it was built with stable Rust, which cannot fuzz.
+- The explain and search cancel tests no longer fail now and then.
+- ADR-068: every migration script is checked for what it would delete without a tick, and property tests run randomly ticked scripts on SQLite and PostgreSQL.
+- Integration and weekly tests: PostgreSQL 19 and MariaDB 12.3. The weekly fuzz run has a job per target, with new targets for the keymap and for files from other tools; the parser and formatter targets cover MySQL and MariaDB.
+- A scripted run of two hours checks that memory and open files stay flat (`soak_tests.rs`), and a property test reads any theme file.
+- User pages read against the app, with a new page for people who come from another tool. This section was shortened from 130 entries.
 
 ## [0.9.0] - 2026-12-24
 
@@ -537,6 +685,7 @@ First public beta. SaveSlot is a native desktop client for PostgreSQL and Cockro
 - Screen reader support has **not** been verified on any platform.
 - Several design §14 performance targets have not been measured yet (see `docs/perf/beta-baseline.md`).
 
+[0.10.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.10.0
 [0.9.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.9.0
 [0.8.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.8.0
 [0.7.0]: https://github.com/ProjectRojava/SaveSlot/releases/tag/v0.7.0

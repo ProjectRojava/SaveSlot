@@ -1,19 +1,23 @@
-//! The console's schema selector (Phase 11l): choosing a schema runs `SET search_path` on the
-//! console's session and tells the analysis, so unqualified names resolve the way the server will.
-//! Engines without schemas (`Capabilities::SCHEMAS`) do not show it.
+//! The console's schema selector (Phase 11l): choosing a schema runs `SET search_path` or `USE` on
+//! the console's session and tells the analysis, so unqualified names resolve the way the server
+//! will. Engines whose sessions have no such statement (SQLite) do not show it.
 
 use saveslot_core::Capabilities;
 
 use super::*;
 
 impl QueryTab {
+    /// Whether a schema can be chosen for this console.
     pub(super) fn has_schemas(&self, cx: &gpui_kit::App) -> bool {
-        self.conns
-            .read(cx)
-            .session
-            .info()
-            .capabilities
-            .contains(Capabilities::SCHEMAS)
+        let info = self.conns.read(cx).session.info();
+        info.capabilities.contains(Capabilities::SCHEMAS)
+            && info.dialect().choose_schema_sql("schema").is_some()
+    }
+
+    /// The statement that chooses `schema`; `None` when it cannot be chosen.
+    pub(super) fn choose_schema_sql(&self, schema: &str, cx: &gpui_kit::App) -> Option<String> {
+        let info = self.conns.read(cx).session.info();
+        info.dialect().choose_schema_sql(schema)
     }
 
     /// Offer the schemas of the loaded model.
@@ -40,16 +44,17 @@ impl QueryTab {
         if self.run.is_some() || !self.has_schemas(cx) {
             return;
         }
-        let Ok(quoted) = saveslot_core::sql::quote_ident(&schema) else {
+        let Some(sql) = self.choose_schema_sql(&schema, cx) else {
             return;
         };
+        self.configured_schema = None;
         self.schema = Some(schema.clone());
         self.language.set_search_path(vec![schema]);
         self.schedule_analysis(cx);
-        self.run_statements(
-            vec![(format!("SET search_path TO {quoted}"), 0)],
-            window,
-            cx,
-        );
+        // Without a server the names' meaning is all there is to change.
+        if !self.conns.read(cx).runs_statements() {
+            return;
+        }
+        self.run_statements(vec![(sql, 0)], window, cx);
     }
 }

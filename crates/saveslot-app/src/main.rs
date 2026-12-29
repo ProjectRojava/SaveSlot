@@ -11,6 +11,9 @@ mod admin_tab;
 mod admin_ui_tests;
 mod anim;
 mod app_view;
+mod archive_dialogs;
+#[cfg(test)]
+mod archive_ui_tests;
 mod assets;
 #[cfg(test)]
 mod auth_ui_tests;
@@ -42,6 +45,9 @@ mod data_search_view;
 mod data_tab;
 #[cfg(test)]
 mod data_ui_tests;
+#[cfg(test)]
+mod ddl_folder_ui_tests;
+mod ddl_problems_tab;
 mod deps_tab;
 mod diagram_tab;
 #[cfg(test)]
@@ -64,6 +70,9 @@ mod export;
 mod export_dialog;
 #[cfg(test)]
 mod export_ui_tests;
+#[cfg(test)]
+#[cfg(unix)]
+mod external_tool_ui_tests;
 mod extractors;
 mod files_panel;
 #[cfg(test)]
@@ -92,13 +101,21 @@ mod history_ui_tests;
 mod history_view;
 mod i18n;
 mod import;
+mod import_connections_dialog;
+#[cfg(test)]
+mod import_connections_ui_tests;
 mod import_dialog;
 #[cfg(test)]
 mod import_ui_tests;
 mod info_tab;
 mod inspector;
 mod jobs_tab;
+#[cfg(test)]
+mod kept_files_tests;
 mod keymap;
+mod keymap_page;
+#[cfg(test)]
+mod keymap_ui_tests;
 #[cfg(test)]
 mod language_ui_tests;
 mod logging;
@@ -110,7 +127,10 @@ mod mapping_dialog;
 #[cfg(test)]
 mod mapping_ui_tests;
 #[cfg(test)]
+mod measure_tests;
+#[cfg(test)]
 mod navigation_ui_tests;
+mod newer_files;
 mod notify;
 mod object_dialog;
 #[cfg(test)]
@@ -129,6 +149,10 @@ mod profile_connections;
 mod query_tab;
 #[cfg(test)]
 mod query_ui_tests;
+mod record_dialog;
+#[cfg(test)]
+mod record_ui_tests;
+mod recording_tab;
 mod rename_dialog;
 mod resources;
 #[cfg(test)]
@@ -139,6 +163,10 @@ mod review;
 mod routine_tab;
 #[cfg(test)]
 mod routine_ui_tests;
+mod run_config_dialog;
+#[cfg(test)]
+mod run_config_ui_tests;
+mod run_configs;
 mod schema_compare_tab;
 #[cfg(test)]
 mod schema_compare_ui_tests;
@@ -151,7 +179,11 @@ mod services;
 mod settings_ui_tests;
 mod settings_view;
 mod sidebar;
+#[cfg(test)]
+mod soak_tests;
 mod source_tab;
+#[cfg(test)]
+mod sql_colors_ui_tests;
 mod state;
 mod structure;
 #[cfg(test)]
@@ -169,6 +201,12 @@ mod test_data_dialog;
 #[cfg(test)]
 mod test_data_ui_tests;
 mod theme;
+#[cfg(test)]
+mod theme_ui_tests;
+mod theme_watch;
+mod tools_page;
+#[cfg(test)]
+mod tools_page_ui_tests;
 #[cfg(test)]
 mod tx_ui_tests;
 mod ui;
@@ -205,6 +243,7 @@ use crate::notify::{Notice, Severity, notify};
 use crate::state::{AppState, Settings};
 
 fn main() {
+    let started = std::time::Instant::now();
     let verbose = std::env::args().any(|a| a == "--verbose" || a == "-v");
     if std::env::args().any(|a| a == "--perf") {
         perf::enable();
@@ -213,6 +252,11 @@ fn main() {
         let tmp = std::env::temp_dir().join("saveslot");
         Store::new(tmp.join("config"), tmp.join("data"))
     });
+    // Before anything is read or written, the log included: these files are not ours to touch.
+    let newer = store.newer_files();
+    if !newer.is_empty() {
+        return newer_files::run(newer);
+    }
     // Settings first: a missing settings.toml is told apart from an upgrade by whether
     // saveslot.db already exists, and `open_db` creates it.
     let loaded_settings = store.load_settings();
@@ -245,7 +289,6 @@ fn main() {
         tracing::warn!(error = %e, "could not import the filter history");
     }
     let window_state = saved.window.unwrap_or_default();
-    let saved_dark = saved.dark_mode;
 
     let app = gpui_kit::application().with_assets(assets::Assets);
     app.run(move |cx| {
@@ -268,11 +311,8 @@ fn main() {
             workspace: None,
         });
         op_log::install(&runtime, cx);
-        keymap::bind_keys(cx);
-        cx.set_menus(menus());
-        for problem in keymap::apply_overrides(cx, &user_settings.keybindings) {
-            tracing::warn!("settings.toml [keybindings]: {problem}");
-        }
+        let keymap_notices = keymap::start(&store, &user_settings.keybindings, cx);
+        cx.set_menus(menus(true));
 
         let bounds = Bounds::new(
             point(px(window_state.x), px(window_state.y)),
@@ -292,11 +332,12 @@ fn main() {
         let window = gpui_kit::open_window(options, cx, move |window, cx| {
             theme::init_theme(
                 window,
-                theme::initial_dark(user_settings.general.theme, saved_dark),
+                theme::initial_dark(user_settings.general.theme),
                 cx,
             );
             theme::apply_ui_scale(cx, user_settings.general.ui_font_percent);
             let view = cx.new(|cx| AppView::new(window, cx));
+            window.on_next_frame(move |_, _| perf::since("start", started));
             // The splash is an animation: with reduce motion on it is not played at all.
             if user_settings.general.splash_screen && !user_settings.general.reduce_motion {
                 view.update(cx, |v, cx| v.show_splash(window, cx));
@@ -310,6 +351,15 @@ fn main() {
                             cx,
                             Notice::new(Severity::Warning, "Settings were reset", why),
                         );
+                    });
+                });
+            }
+            for why in keymap_notices.clone() {
+                let view = view.clone();
+                window.defer(cx, move |window, cx| {
+                    view.update(cx, |_, cx| {
+                        let title = crate::i18n::t!("keymap-notice-title");
+                        notify(window, cx, Notice::new(Severity::Warning, title, why));
                     });
                 });
             }
@@ -353,10 +403,7 @@ fn main() {
                 tracing::info!("performance summary\n{summary}");
                 eprintln!("{summary}");
             }
-            cx.global::<AppState>().flush();
-            cx.global::<AppState>()
-                .runtime
-                .shutdown(std::time::Duration::from_secs(2));
+            cx.global::<AppState>().shut_down();
             async {}
         })
         .detach();
@@ -365,10 +412,22 @@ fn main() {
 }
 
 /// The application menu. macOS shows it in the menu bar; elsewhere the same actions are on the
-/// toolbar buttons and the shortcut list (F1).
-fn menus() -> Vec<gpui_kit::Menu> {
+/// toolbar buttons and the shortcut list (F1). `runs` is false while the open data source has no
+/// server.
+pub(crate) fn menus(runs: bool) -> Vec<gpui_kit::Menu> {
     use crate::actions::*;
     use gpui_kit::{Menu, MenuItem};
+    let mut connection = vec![
+        MenuItem::action("Open folder…", OpenFolder),
+        MenuItem::action("Close workspace", CloseWorkspace),
+        MenuItem::separator(),
+        MenuItem::action("New query console", NewQueryTab),
+        MenuItem::action("Refresh", Refresh),
+    ];
+    if runs {
+        connection.push(MenuItem::action("Reconnect", Reconnect));
+    }
+    connection.push(MenuItem::action("Disconnect", Disconnect));
     vec![
         Menu {
             name: APP_NAME.into(),
@@ -382,15 +441,7 @@ fn menus() -> Vec<gpui_kit::Menu> {
         },
         Menu {
             name: "Connection".into(),
-            items: vec![
-                MenuItem::action("Open folder…", OpenFolder),
-                MenuItem::action("Close workspace", CloseWorkspace),
-                MenuItem::separator(),
-                MenuItem::action("New query tab", NewQueryTab),
-                MenuItem::action("Refresh", Refresh),
-                MenuItem::action("Reconnect", Reconnect),
-                MenuItem::action("Disconnect", Disconnect),
-            ],
+            items: connection,
             disabled: false,
         },
         Menu {
@@ -407,4 +458,20 @@ fn menus() -> Vec<gpui_kit::Menu> {
             disabled: false,
         },
     ]
+}
+
+#[cfg(test)]
+mod menu_tests {
+    #[test]
+    fn the_menu_and_the_button_call_a_new_console_the_same() {
+        let names: Vec<String> = super::menus(true)
+            .into_iter()
+            .flat_map(|m| m.items)
+            .filter_map(|item| match item {
+                gpui_kit::MenuItem::Action { name, .. } => Some(name.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(names.iter().any(|n| n == "New query console"), "{names:?}");
+    }
 }

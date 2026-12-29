@@ -34,7 +34,8 @@ lsp-types = { version = "=0.97.0", features = ["proposed"] }
 # Chart PNG export rasterises the chart's SVG (ADR-036 §4); pinned to the version GPUI already builds.
 resvg = { version = "=0.49.0", default-features = false, features = ["text", "system-fonts"] }
 # Opt-in map tiles (ADR-048): a blocking HTTP client on a dedicated thread, so no async runtime.
-ureq = { version = "3", default-features = false, features = ["rustls"] }
+# Its `rustls` feature would build a second crypto backend; the client names `ring` itself (ADR-005).
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 futures-channel = "0.3"
 # SaveSlot's own memory and CPU in the status bar (ADR-056): only the process reader, no thread
 # pool, disks or network. 0.32+ computes one process's CPU without refreshing every process (0.31,
@@ -45,6 +46,7 @@ tempfile = "3"
 
 [dev-dependencies]
 gpui-kit = { version = "=0.12.0", features = ["test-support"] }
+proptest = "1"
 
 [lints]
 workspace = true

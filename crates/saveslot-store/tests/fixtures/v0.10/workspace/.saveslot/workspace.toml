@@ -1,0 +1,35 @@
+format = 2
+id = "3c2acfb0-d8b2-52d0-ad11-d44d1f7cb52a"
+
+[[data_source]]
+id = "6f1b0f9e-0000-4000-8000-000000000007"
+name = "Team"
+host = "team.example"
+port = 10007
+database = "shop"
+user = "app"
+auth = "password"
+read_only = false
+connect_timeout = 10
+
+[data_source.color]
+kind = "staging"
+
+[data_source.tls]
+mode = "prefer"
+
+[data_source.options]
+
+[[data_source]]
+id = "6f1b0f9e-0000-4000-8000-000000000008"
+name = "Team schema"
+engine = "mysql"
+database = "Team schema"
+
+[data_source.ddl]
+path = "schema"
+
+[mapping.reports]
+source = "6f1b0f9e-0000-4000-8000-000000000007"
+database = "shop"
+schema = "sales"

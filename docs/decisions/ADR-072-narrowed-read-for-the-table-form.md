@@ -12,7 +12,7 @@ The table form (Phase 14g, ADR-071) was filled from a read of the table's whole 
 2. **The ordinary model queries are narrowed, not rewritten by hand.** `catalog::narrowed` turns each query's schema filter on relations into `oid = any($1)` and its filters on routines, types, collations, operators, extensions and the schema into a filter that matches nothing, so the narrowed read is built by the same `Builder` from the same SQL. A unit test checks that no schema filter is left in any query the form runs. Routines, types and the fingerprint are not read.
 3. **Both sides of every comparison are narrowed reads**: the form's base and the read before Execute, so `changed_on_server` compares like with like. A relation that starts or stops depending on the table between the two shows as a change on the server.
 4. **A new table reads nothing.** Foreign-key targets come from the explorer's model.
-5. **SQLite reads the whole schema**: it is a local file.
+5. **SQLite reads the whole schema**: it is a local file. MySQL and MariaDB do too: they have no oids to narrow by, and read a schema quickly. `changed_on_server` compares the table and the same dependents as above there as well, found in the model by name, so a change elsewhere in the schema does not ask for a second confirmation.
 6. A conformance test checks, on every engine, that for each kind of change a form filled from the narrowed read writes exactly the statements one filled from the whole schema writes, with views over views, a trigger, an owned sequence, foreign keys both ways and (PostgreSQL) a partitioned table.
 
 ## Consequences

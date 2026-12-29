@@ -3,6 +3,7 @@
 //! function (`quote_ident(c.name)`) and a filter (`c.name | quote_ident`). NULL (`none`) becomes
 //! an empty string, except in `quote_literal` (`NULL`) and `json` (`null`).
 
+use minijinja::value::Kwargs;
 use minijinja::{Environment, Error, ErrorKind, Value};
 use saveslot_core::Dialect;
 use saveslot_core::column_format::{ZoneDisplay, format_datetime, format_number, valid_pattern};
@@ -28,9 +29,9 @@ fn invalid(m: impl Into<String>) -> Error {
     Error::new(ErrorKind::InvalidOperation, m.into())
 }
 
-fn quote_ident(v: Value) -> Result<String, Error> {
-    let s = text(&v).unwrap_or_default();
-    saveslot_core::sql::quote_ident(&s).map_err(|e| invalid(e.to_string()))
+fn quote_ident(d: &dyn Dialect, v: &Value) -> Result<String, Error> {
+    d.quote_ident(&text(v).unwrap_or_default())
+        .map_err(|e| invalid(e.to_string()))
 }
 
 fn quote_literal(d: &dyn Dialect, v: &Value) -> String {
@@ -55,14 +56,17 @@ fn json(v: Value) -> Result<String, Error> {
     serde_json::to_string(&v).map_err(|e| invalid(e.to_string()))
 }
 
-fn csv_escape(v: Value, delimiter: Option<String>) -> String {
+/// The delimiter may be given by name: `csv_escape(v, delimiter=";")`.
+fn csv_escape(v: Value, delimiter: Option<String>, named: Kwargs) -> Result<String, Error> {
+    let by_name: Option<String> = named.get("delimiter")?;
+    named.assert_all_used()?;
     let s = text(&v).unwrap_or_default();
-    let d = delimiter.unwrap_or_else(|| ",".into());
-    if s.contains(d.as_str()) || s.contains(['"', '\r', '\n']) {
+    let d = delimiter.or(by_name).unwrap_or_else(|| ",".into());
+    Ok(if s.contains(d.as_str()) || s.contains(['"', '\r', '\n']) {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
         s
-    }
+    })
 }
 
 fn xml_escape(v: Value) -> String {
@@ -102,7 +106,7 @@ pub(super) fn register(env: &mut Environment<'static>, d: &'static dyn Dialect) 
             env.add_filter($name, $f);
         };
     }
-    both!("quote_ident", quote_ident);
+    both!("quote_ident", move |v: Value| quote_ident(d, &v));
     both!("quote_literal", move |v: Value| quote_literal(d, &v));
     both!("json", json);
     both!("csv_escape", csv_escape);
@@ -116,6 +120,23 @@ pub(super) fn register(env: &mut Environment<'static>, d: &'static dyn Dialect) 
 mod tests {
     use super::*;
     use saveslot_core::{EngineKind, dialect_for};
+
+    #[test]
+    fn names_are_quoted_as_the_source_does() {
+        for (engine, quoted) in [
+            (EngineKind::Postgres, "\"a`b\""),
+            (EngineKind::Cockroach, "\"a`b\""),
+            (EngineKind::Sqlite, "\"a`b\""),
+            (EngineKind::MySql, "`a``b`"),
+            (EngineKind::MariaDb, "`a``b`"),
+        ] {
+            let mut env = Environment::new();
+            register(&mut env, dialect_for(engine));
+            let r = |src: &str| env.render_str(src, ()).unwrap();
+            assert_eq!(r("{{ quote_ident('a`b') }}"), quoted, "{engine:?}");
+            assert_eq!(r("{{ 'a`b' | quote_ident }}"), quoted, "{engine:?}");
+        }
+    }
 
     #[test]
     fn helpers_quote_and_format_like_the_built_in_formats() {

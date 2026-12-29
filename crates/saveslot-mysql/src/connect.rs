@@ -311,7 +311,7 @@ fn server_lacks_tls(e: &mysql_async::Error) -> bool {
 async fn guard_plain_link(
     profile: &ConnectionProfile,
     password: Option<&Secret>,
-    endpoint: &Endpoint,
+    route: &Route,
 ) -> Result<(), MySqlError> {
     let allowed = profile
         .options
@@ -321,7 +321,9 @@ async fn guard_plain_link(
     if !has_password || allowed {
         return Ok(());
     }
-    let plugin = peek_auth_plugin(endpoint, profile.connect_timeout()).await;
+    // An endpoint of its own: a proxied one carries a single connection.
+    let endpoint = route.open().await?;
+    let plugin = peek_auth_plugin(&endpoint, profile.connect_timeout()).await;
     if refuses_plain_password_exchange(plugin.as_deref(), has_password, allowed) {
         return Err(MySqlError::Connect {
             kind: ConnectErrorKind::Other,
@@ -372,11 +374,11 @@ async fn open_conn(
     } else {
         tls_plan(&profile.tls, route.certificate_name())?
     };
-    let endpoint = route.open().await?;
     if plan.ssl.is_none() {
         if !route.is_socket() {
-            guard_plain_link(profile, password, &endpoint).await?;
+            guard_plain_link(profile, password, &route).await?;
         }
+        let endpoint = route.open().await?;
         let conn = dial(profile, password, &endpoint, None)
             .await
             .map_err(MySqlError::from_connect)?;
@@ -386,6 +388,7 @@ async fn open_conn(
             tls: TlsState::Off,
         });
     }
+    let endpoint = route.open().await?;
     let attempt = dial(profile, password, &endpoint, plan.ssl.take()).await;
     match attempt {
         Ok(conn) => Ok(Opened {
@@ -395,8 +398,8 @@ async fn open_conn(
         }),
         Err(e) if plan.fallback_to_plain && server_lacks_tls(&e) => {
             // `prefer` on a server without TLS. A proxied route needs a new tunnel for it.
+            guard_plain_link(profile, password, &route).await?;
             let endpoint = route.open().await?;
-            guard_plain_link(profile, password, &endpoint).await?;
             let conn = dial(profile, password, &endpoint, None)
                 .await
                 .map_err(MySqlError::from_connect)?;

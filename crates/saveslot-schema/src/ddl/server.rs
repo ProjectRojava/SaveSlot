@@ -15,7 +15,8 @@ use super::{
     reference_tail, table_of,
 };
 use crate::diff::{
-    AlterOp, Change, ChangeKind, ColumnChange, Side, Subject, plain_indexes, uses_type,
+    AlterOp, Change, ChangeKind, ColumnChange, Side, Subject, dropped_along, index_reads,
+    may_have_heirs, plain_indexes, uses_type,
 };
 use crate::normalize::view_query;
 
@@ -37,8 +38,12 @@ pub(super) fn script(
         owned: Vec::new(),
         replaced: replaceable_views(changes, left, right),
         rekeyed: HashSet::new(),
+        dropped: dropped_indexes(changes),
         added: Vec::new(),
         replaced_types: Vec::new(),
+        made_again: made_again(changes),
+        released: released_sequences(changes),
+        dropped_along: dropped_along(changes, left.model),
     };
     if g.cockroach {
         g.rekeyed = replaced_primary_keys(changes, left, right);
@@ -51,6 +56,45 @@ pub(super) fn script(
     let owned = std::mem::take(&mut g.owned);
     g.w.out.extend(owned);
     Ok(g.w.out)
+}
+
+fn made_again(changes: &[Change]) -> HashSet<ObjectKey> {
+    let of_kind = |kind: ChangeKind| -> HashSet<ObjectKey> {
+        let changes = changes.iter().filter(|c| c.kind == kind);
+        changes
+            .filter_map(|c| match &c.object {
+                Subject::Object(key) => Some(key.clone()),
+                Subject::Schema(_) => None,
+            })
+            .collect()
+    };
+    &of_kind(ChangeKind::Drop) & &of_kind(ChangeKind::Create)
+}
+
+fn released_sequences(changes: &[Change]) -> HashSet<ObjectKey> {
+    let changes = changes.iter().filter_map(|c| match (&c.object, &c.kind) {
+        (Subject::Object(key), ChangeKind::Alter(ops)) => Some((key, ops)),
+        _ => None,
+    });
+    changes
+        .filter(|(_, ops)| ops.contains(&AlterOp::ReleaseSequence))
+        .map(|(key, _)| key.clone())
+        .collect()
+}
+
+fn dropped_indexes(changes: &[Change]) -> HashSet<(ObjectKey, String)> {
+    let mut dropped = HashSet::new();
+    for change in changes {
+        if let (Subject::Object(key), ChangeKind::Alter(ops)) = (&change.object, &change.kind) {
+            dropped.extend(ops.iter().filter_map(|op| match op {
+                AlterOp::DropIndex(name) | AlterOp::DropConstraint(name) => {
+                    Some((key.clone(), name.clone()))
+                }
+                _ => None,
+            }));
+        }
+    }
+    dropped
 }
 
 /// Tables whose primary key is dropped and another added: CockroachDB takes both at once.
@@ -144,6 +188,14 @@ fn replaceable_views(changes: &[Change], left: Side<'_>, right: Side<'_>) -> Has
         .collect()
 }
 
+/// The columns and indexes of a table or materialized view.
+fn indexed<'a>(side: Side<'a>, key: &ObjectKey) -> Result<(&'a [Column], &'a [Index]), DdlError> {
+    match &find(side, key)?.body {
+        Body::View(v) => Ok((&v.columns, &v.indexes)),
+        _ => table_of(side, key).map(|t| (t.columns.as_slice(), t.indexes.as_slice())),
+    }
+}
+
 struct Generator<'a> {
     w: Writer,
     left: Side<'a>,
@@ -154,10 +206,17 @@ struct Generator<'a> {
     owned: Vec<SchemaStatement>,
     replaced: HashSet<ObjectKey>,
     rekeyed: HashSet<ObjectKey>,
+    /// Tables with the indexes and unique constraints that go before any column is altered.
+    dropped: HashSet<(ObjectKey, String)>,
     /// Where each new enum value is added, and its literal.
     added: Vec<(usize, String)>,
     /// Range types replaced by dropping them first: there is nothing left to drop after.
     replaced_types: Vec<ObjectKey>,
+    /// What is dropped and created: its comment, owner and privileges are written with it.
+    made_again: HashSet<ObjectKey>,
+    released: HashSet<ObjectKey>,
+    /// Triggers of partitions that go with a statement about something else.
+    dropped_along: HashSet<ObjectKey>,
 }
 
 impl Generator<'_> {
@@ -666,9 +725,9 @@ impl Generator<'_> {
                 .push(format!("ALTER TABLE {qualified} ADD {clause}"), &name);
         }
         // Unique constraints are declared above, so nothing is folded here.
-        for i in plain_indexes(t, false) {
+        for i in plain_indexes(t, false, self.left.engine) {
             if parent.is_none() || !t.inherited.contains(&i.name) {
-                self.create_index(key, t, i, false, &None)?;
+                self.create_index(key, &t.columns, i, false, &None)?;
             }
         }
         if t.row_security {
@@ -715,7 +774,7 @@ impl Generator<'_> {
     fn create_index(
         &mut self,
         key: &ObjectKey,
-        t: &TableBody,
+        columns: &[Column],
         i: &Index,
         existing: bool,
         destructive: &Option<String>,
@@ -745,7 +804,7 @@ impl Generator<'_> {
         let keys = i
             .keys
             .iter()
-            .map(|k| self.index_key(&t.columns, k))
+            .map(|k| self.index_key(columns, k))
             .collect::<Result<Vec<_>, _>>()?;
         sql.push_str(&format!(" ({})", keys.join(", ")));
         if let Some(buckets) = i.hash_buckets {
@@ -820,12 +879,8 @@ impl Generator<'_> {
         }
         self.w.push(sql, &name);
         if materialized {
-            let columns = TableBody {
-                columns: v.columns.clone(),
-                ..TableBody::default()
-            };
             for i in &v.indexes {
-                self.create_index(key, &columns, i, false, &None)?;
+                self.create_index(key, &v.columns, i, false, &None)?;
             }
         }
         Ok(())
@@ -850,8 +905,14 @@ impl Generator<'_> {
             }
             AlterOp::DropColumn(column) => {
                 let column = self.w.quote(column)?;
-                self.w
-                    .push_destructive(format!("{table} DROP COLUMN {column}"), &name, risk);
+                // Only what is ticked goes: a table that inherits the column keeps it (ADR-098).
+                let only = if !self.cockroach && may_have_heirs(self.left.model, key) {
+                    "ONLY "
+                } else {
+                    ""
+                };
+                let sql = format!("ALTER TABLE {only}{qualified} DROP COLUMN {column}");
+                self.w.push_destructive(sql, &name, risk);
             }
             AlterOp::AlterColumn {
                 name: column,
@@ -882,14 +943,19 @@ impl Generator<'_> {
             AlterOp::DropConstraint(constraint) => {
                 self.drop_constraint(key, constraint, &table, risk)?;
             }
+            // A materialized view that is made again is written with its indexes.
+            AlterOp::AddIndex(_) | AlterOp::DropIndex(_)
+                if key.kind == ObjectKind::MaterializedView && self.made_again.contains(key) => {}
             AlterOp::AddIndex(index) => {
-                let t = table_of(self.right, key)?;
-                let i = t.indexes.iter().find(|i| i.name == *index).ok_or_else(|| {
-                    DdlError::Missing {
-                        object: format!("{name}.{index}"),
-                    }
-                })?;
-                self.create_index(key, t, i, true, risk)?;
+                let (columns, indexes) = indexed(self.right, key)?;
+                let i =
+                    indexes
+                        .iter()
+                        .find(|i| i.name == *index)
+                        .ok_or_else(|| DdlError::Missing {
+                            object: format!("{name}.{index}"),
+                        })?;
+                self.create_index(key, columns, i, true, risk)?;
             }
             AlterOp::DropIndex(index) => {
                 let guard = if self.options.if_exists {
@@ -898,8 +964,8 @@ impl Generator<'_> {
                     ""
                 };
                 if self.cockroach {
-                    let unique = table_of(self.left, key)?
-                        .indexes
+                    let unique = indexed(self.left, key)?
+                        .1
                         .iter()
                         .any(|i| i.name == *index && i.unique);
                     // A unique index also backs a constraint, which only `CASCADE` removes.
@@ -930,6 +996,11 @@ impl Generator<'_> {
             AlterOp::AttachPartition => self.move_partition(key, true, risk)?,
             AlterOp::DetachPartition => self.move_partition(key, false, risk)?,
             AlterOp::SequenceOptions => self.alter_sequence(key)?,
+            AlterOp::ReleaseSequence => self
+                .w
+                .push(format!("ALTER SEQUENCE {qualified} OWNED BY NONE"), &name),
+            AlterOp::Comment | AlterOp::Owner | AlterOp::Grants
+                if self.made_again.contains(key) => {}
             AlterOp::Replace => self.replace_routine(key)?,
             AlterOp::Comment => {
                 let (noun, target) = self.named(key)?;
@@ -1020,6 +1091,59 @@ impl Generator<'_> {
         Ok(())
     }
 
+    /// CockroachDB refuses `ALTER COLUMN … TYPE … USING` (0A000) on a primary key column, and
+    /// before 26.4 on a column of any index. Said here, before anything runs: it commits each
+    /// statement by itself, so the ones before the refused one would stay applied.
+    fn check_retype(&self, key: &ObjectKey, column: &str) -> Result<(), DdlError> {
+        if !self.cockroach {
+            return Ok(());
+        }
+        let name = format!("{}.{}", key.schema, key.name);
+        let (old, new) = (table_of(self.left, key)?, table_of(self.right, key)?);
+        let keyed = |t: &TableBody| {
+            t.constraints.iter().any(|c| {
+                c.kind == ConstraintKind::PrimaryKey && c.columns.iter().any(|n| n == column)
+            })
+        };
+        if keyed(old) && keyed(new) {
+            return Err(Self::unsupported(
+                &name,
+                format!(
+                    "CockroachDB cannot change the type of {column}, which is in the primary key. \
+                     Create a new table with the type you want and copy the rows into it."
+                ),
+            ));
+        }
+        if !self.options.fixed_indexed_types {
+            return Ok(());
+        }
+        let unique = old
+            .constraints
+            .iter()
+            .filter(|c| c.kind == ConstraintKind::Unique && c.columns.iter().any(|n| n == column));
+        let indexed = old.indexes.iter().filter(|i| {
+            !i.primary
+                && i.keys
+                    .iter()
+                    .any(|k| k.expr == column || self.w.quote(column).is_ok_and(|q| k.expr == q))
+        });
+        let stays = unique
+            .map(|c| &c.name)
+            .chain(indexed.map(|i| &i.name))
+            .find(|n| !self.dropped.contains(&(key.clone(), (*n).clone())));
+        match stays {
+            Some(index) => Err(Self::unsupported(
+                &name,
+                format!(
+                    "this CockroachDB version cannot change the type of {column} while the index \
+                     {index} uses it. Drop the index, change the type, then create the index \
+                     again. CockroachDB 26.4 and newer can do it in one step."
+                ),
+            )),
+            None => Ok(()),
+        }
+    }
+
     fn alter_column(
         &mut self,
         key: &ObjectKey,
@@ -1054,10 +1178,10 @@ impl Generator<'_> {
                     self.w.push(format!("{table} ADD {clause}"), &name);
                 }
             }
-            for i in plain_indexes(t, false) {
+            for i in plain_indexes(t, false, self.left.engine) {
                 let unchanged = old_table.indexes.iter().any(|o| o.name == i.name);
-                if unchanged && i.keys.iter().any(|k| mentions(&k.expr, column)) {
-                    self.create_index(key, t, i, false, &None)?;
+                if unchanged && index_reads(i, column) {
+                    self.create_index(key, &t.columns, i, false, &None)?;
                 }
             }
         } else {
@@ -1081,6 +1205,7 @@ impl Generator<'_> {
                     None => String::new(),
                 };
                 let using = if has(ColumnChange::Type) && new.generated.is_none() {
+                    self.check_retype(key, column)?;
                     let user = |side: Side<'_>, column: &str| {
                         side.model.schemas.iter().any(|s| {
                             s.objects.iter().any(|o| {
@@ -1243,7 +1368,10 @@ impl Generator<'_> {
                 object: name.clone(),
             }),
         };
-        let (old, new) = (body(self.left)?, body(self.right)?);
+        let (mut old, new) = (body(self.left)?, body(self.right)?);
+        if self.released.contains(key) {
+            old.owned_by = None;
+        }
         if old.options != new.options {
             self.check_sequence(&new.options, &name)?;
             let mut sql = format!("ALTER SEQUENCE {qualified}");

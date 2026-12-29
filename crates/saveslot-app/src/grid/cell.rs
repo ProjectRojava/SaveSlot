@@ -123,8 +123,9 @@ fn local_offset(t: chrono::DateTime<chrono::Utc>) -> chrono::FixedOffset {
     chrono::Local.offset_from_utc_datetime(&t.naive_utc()).fix()
 }
 
-/// A cell's box: its edit state's tint, and the selection. The pixel themes mark selected cells
-/// with a 2 px primary outline (a cursor) instead of the accent fill; the edit tints stay.
+/// A cell's box: its edit state's tint, and the selection. The pixel and the high-contrast
+/// themes mark selected cells with a 2 px primary outline (a cursor) instead of the accent fill; the
+/// edit tints stay.
 pub(crate) fn cell_frame(edit: &EditState, in_range: bool, cx: &App) -> Div {
     let theme = cx.theme();
     let mut el = div()
@@ -135,16 +136,30 @@ pub(crate) fn cell_frame(edit: &EditState, in_range: bool, cx: &App) -> Div {
         .overflow_hidden();
     el = match edit {
         EditState::Normal => el,
-        EditState::Modified => el.bg(theme.warning.opacity(0.22)),
-        EditState::Inserted => el.bg(theme.success.opacity(0.20)),
-        EditState::Deleted => el.bg(theme.danger.opacity(0.16)).line_through(),
+        EditState::Modified => el.bg(crate::theme::tint(theme.warning, 0.22, cx)),
+        EditState::Inserted => el.bg(crate::theme::tint(theme.success, 0.20, cx)),
+        EditState::Deleted => el
+            .bg(crate::theme::tint(theme.danger, 0.16, cx))
+            .line_through(),
         EditState::Error(_) => el
-            .bg(theme.danger.opacity(0.18))
+            .bg(crate::theme::tint(theme.danger, 0.18, cx))
             .border_1()
             .border_color(theme.danger),
     };
+    // A tint that text reads on is too faint to be noticed there.
+    let edge = match edit {
+        EditState::Modified => Some(theme.warning),
+        EditState::Inserted => Some(theme.success),
+        EditState::Deleted => Some(theme.danger),
+        EditState::Normal | EditState::Error(_) => None,
+    };
+    if let Some(color) = edge
+        && crate::theme::is_high_contrast(cx)
+    {
+        el = el.border_1().border_color(color);
+    }
     if in_range {
-        el = if crate::theme::is_pixel(cx) {
+        el = if crate::theme::is_pixel(cx) || crate::theme::is_high_contrast(cx) {
             el.border_2().border_color(theme.primary)
         } else {
             el.bg(theme.accent.opacity(0.35))

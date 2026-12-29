@@ -173,6 +173,10 @@ const MYSQL_TYPES: &[&str] = &[
 ];
 
 impl Dialect for MySqlDialect {
+    fn choose_schema_sql(&self, schema: &str) -> Option<String> {
+        Some(format!("USE {}", self.quote_ident(schema).ok()?))
+    }
+
     /// Numbers and switches go unquoted: a numeric variable refuses a quoted number.
     fn set_setting_sql(&self, name: &str, value: &str) -> String {
         let number = value

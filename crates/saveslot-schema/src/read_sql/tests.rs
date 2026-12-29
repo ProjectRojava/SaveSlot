@@ -1,6 +1,6 @@
 use proptest::test_runner::{Config, TestRunner};
 use saveslot_core::EngineKind;
-use saveslot_model::{Body, DatabaseModel};
+use saveslot_model::{Body, DatabaseModel, Object};
 
 use super::*;
 use crate::{DataStyle, DiffOptions, GenerateOptions, Side, diff, generate_script};
@@ -121,6 +121,48 @@ fn mysql_scripts_read_back() {
 #[test]
 fn mariadb_scripts_read_back() {
     round_trips(EngineKind::MariaDb, 100);
+}
+
+#[test]
+fn cockroachdbs_integer_has_eight_bytes() {
+    let text =
+        "CREATE TABLE t (a INT, b integer NOT NULL, c int4, d int[], e INTEGER [], f serial4,
+          g int8, h INT DEFAULT 1, i INTEGER ARRAY, j integer[3] NOT NULL, k INT ARRAY[4],
+          l int4[5], m text[2]);
+        CREATE TYPE pair AS (x int, y int4);
+        CREATE DOMAIN amount AS integer;";
+    let types = |engine| -> Vec<String> {
+        let read = read_ddl(engine, "db", None, &[file(text)]);
+        assert_eq!(read.reports, []);
+        let of = |o: &Object| match &o.body {
+            Body::Table(t) => t.columns.iter().map(|c| c.type_name.clone()).collect(),
+            Body::Type(t) => match &t.shape {
+                saveslot_model::TypeShape::Composite(a) => {
+                    a.iter().map(|a| a.type_name.clone()).collect()
+                }
+                _ => Vec::new(),
+            },
+            Body::Domain(d) => vec![d.base_type.clone()],
+            _ => Vec::new(),
+        };
+        read.model.schemas[0].objects.iter().flat_map(of).collect()
+    };
+    let mut cockroach = types(EngineKind::Cockroach);
+    cockroach.sort();
+    let mut wanted = [
+        ["bigint"; 6].as_slice(),
+        &["bigint[]"; 5],
+        &["int4", "int4", "int4[5]", "int8", "text[2]"],
+    ]
+    .concat();
+    wanted.sort_unstable();
+    assert_eq!(cockroach, wanted);
+    // PostgreSQL's has four.
+    let postgres = types(EngineKind::Postgres);
+    assert!(
+        !postgres.iter().any(|t| t.contains("bigint")),
+        "{postgres:?}"
+    );
 }
 
 #[test]
@@ -291,15 +333,15 @@ fn what_is_not_read_is_reported_with_its_file_and_line() {
         None,
         &[
             DdlFile {
+                name: "a.sql".into(),
+                text: "-- tables\nCREATE TABLE t (n int REFERENCES u (id));".into(),
+            },
+            DdlFile {
                 name: "b.sql".into(),
                 text:
                     "ALTER TABLE t ADD CONSTRAINT t_n CHECK (n > 0);\n\nCREATE AGGREGATE a (int) \
                        (sfunc = f, stype = int);\nINSERT INTO t VALUES (1);"
                         .into(),
-            },
-            DdlFile {
-                name: "a.sql".into(),
-                text: "-- tables\nCREATE TABLE t (n int REFERENCES u (id));".into(),
             },
         ],
     );
@@ -400,4 +442,324 @@ fn comments_grants_and_row_security_are_applied() {
     assert_eq!(of("t").meta.grants.len(), 2);
     assert!(of("f").meta.grants.is_empty());
     assert_eq!(schema.dependencies.len(), 1);
+}
+
+fn named(name: &str, text: &str) -> DdlFile {
+    DdlFile {
+        name: name.to_owned(),
+        text: text.to_owned(),
+    }
+}
+
+fn object<'a>(read: &'a ReadModel, name: &str) -> &'a Object {
+    read.model
+        .schemas
+        .iter()
+        .flat_map(|s| &s.objects)
+        .find(|o| o.meta.name == name)
+        .unwrap_or_else(|| panic!("{name} in {:?}", read.reports))
+}
+
+fn part<'a>(read: &'a ReadModel, table: &str, name: &str) -> (&'a str, u64) {
+    let found = read
+        .places
+        .get(&object(read, table).meta.id, Some(name))
+        .unwrap_or_else(|| panic!("a place for {table}.{name}"));
+    (&found.file, found.line)
+}
+
+fn place<'a>(read: &'a ReadModel, name: &str) -> (&'a str, u64) {
+    let found = read
+        .places
+        .get(&object(read, name).meta.id, None)
+        .unwrap_or_else(|| panic!("a place for {name}"));
+    (&found.file, found.line)
+}
+
+#[test]
+fn every_object_knows_the_file_and_line_that_created_it() {
+    let read = read_ddl(
+        EngineKind::Postgres,
+        "db",
+        None,
+        &[
+            named("b.sql", "CREATE TABLE t (id int);\n"),
+            named(
+                "a.sql",
+                "-- views\n\nCREATE VIEW v AS\n  SELECT id FROM t;\nALTER TABLE t ADD COLUMN n int;\nCREATE INDEX t_n ON t (n);\n",
+            ),
+        ],
+    );
+    assert_eq!(read.reports, []);
+    // Read first though "a" sorts first; ALTER does not move it.
+    assert_eq!(place(&read, "t"), ("b.sql", 1));
+    // The CREATE, not the comment above it.
+    assert_eq!(place(&read, "v"), ("a.sql", 3));
+    assert_eq!(part(&read, "t", "t_n"), ("a.sql", 6));
+    // No statement of its own: the table's.
+    assert_eq!(part(&read, "t", "id"), ("b.sql", 1));
+}
+
+#[test]
+fn a_second_definition_is_reported_and_the_first_stays() {
+    let read = read_ddl(
+        EngineKind::Postgres,
+        "db",
+        None,
+        &[
+            named("a.sql", "CREATE TABLE t (id int);"),
+            named("b.sql", "\nCREATE TABLE t (other text);"),
+        ],
+    );
+    let [report] = read.reports.as_slice() else {
+        panic!("one report: {:?}", read.reports);
+    };
+    assert_eq!(report.kind, ReportKind::Unsupported);
+    assert_eq!((report.file.as_str(), report.line), ("b.sql", 2));
+    assert!(report.message.contains("defined twice"), "{report:?}");
+    assert_eq!(place(&read, "t"), ("a.sql", 1));
+    let Body::Table(t) = &object(&read, "t").body else {
+        panic!("a table");
+    };
+    let columns: Vec<_> = t.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(columns, ["id"]);
+}
+
+#[test]
+fn reading_again_after_an_edit_changes_only_what_the_edit_changed() {
+    for engine in EngineKind::ALL {
+        let default = engine.is_mysql_family().then_some("s");
+        let read = |second: &str| {
+            let files = [
+                named("a.sql", "CREATE TABLE a (id int);\n"),
+                named("b.sql", second),
+            ];
+            read_ddl(engine, "db", default, &files)
+        };
+        let before = read("CREATE TABLE b (id int);\n");
+        let after = read("CREATE TABLE b (id int, n int);\n");
+        assert_eq!(object(&before, "a"), object(&after, "a"), "{engine:?}");
+        let (old, mut new) = (object(&before, "b"), object(&after, "b").clone());
+        assert_ne!(*old, new, "{engine:?}");
+        match (&old.body, &mut new.body) {
+            (Body::Table(old), Body::Table(new)) => new.columns = old.columns.clone(),
+            _ => panic!("{engine:?}: two tables"),
+        }
+        assert_eq!(*old, new, "{engine:?}");
+        assert_eq!(before.places, after.places, "{engine:?}");
+    }
+}
+
+#[test]
+fn what_is_dropped_has_no_place_and_what_is_created_again_has_the_new_one() {
+    let read = read_ddl(
+        EngineKind::MySql,
+        "db",
+        Some("s"),
+        &[named(
+            "a.sql",
+            "CREATE TABLE t (id int, KEY k (id));
+             CREATE TABLE gone (id int, KEY g (id));
+             CREATE TABLE IF NOT EXISTS t (other int);
+             CREATE INDEX i ON t (id);
+             DROP INDEX i ON t;
+             CREATE VIEW v AS SELECT 1;
+             DROP TABLE gone;
+             DROP VIEW v;
+             CREATE VIEW v AS SELECT 2;",
+        )],
+    );
+    assert_eq!(read.reports, []);
+    // IF NOT EXISTS leaves the first place.
+    assert_eq!(place(&read, "t"), ("a.sql", 1));
+    assert_eq!(place(&read, "v"), ("a.sql", 9));
+    // The dropped index has no place of its own left.
+    assert_eq!(part(&read, "t", "i"), ("a.sql", 1));
+
+    let again = read_ddl(
+        EngineKind::MySql,
+        "db",
+        Some("s"),
+        &[named(
+            "a.sql",
+            "CREATE TABLE t (id int);\nCREATE INDEX k ON t (id);\nDROP TABLE t;\n\
+             CREATE TABLE t (id int, KEY k (id));",
+        )],
+    );
+    assert_eq!(part(&again, "t", "k"), ("a.sql", 4));
+
+    let dropped = read_ddl(
+        EngineKind::MySql,
+        "db",
+        Some("s"),
+        &[named(
+            "a.sql",
+            "CREATE TABLE t (id int);\nCREATE INDEX k ON t (id);",
+        )],
+    );
+    let gone = read_ddl(
+        EngineKind::MySql,
+        "db",
+        Some("s"),
+        &[named(
+            "a.sql",
+            "CREATE TABLE t (id int);\nCREATE INDEX k ON t (id);\nDROP TABLE t;",
+        )],
+    );
+    assert_eq!(gone.places, Places::default());
+    assert_ne!(dropped.places, gone.places);
+}
+
+#[test]
+fn an_index_added_by_alter_table_has_the_alter_statements_place() {
+    let read = read_ddl(
+        EngineKind::MySql,
+        "db",
+        Some("s"),
+        &[named(
+            "a.sql",
+            "CREATE TABLE t (id int, n int, KEY k (id));\n\nALTER TABLE t\n  ADD KEY t_n (n),\n  ADD UNIQUE KEY t_u (id);",
+        )],
+    );
+    assert_eq!(read.reports, []);
+    assert_eq!(part(&read, "t", "k"), ("a.sql", 1));
+    assert_eq!(part(&read, "t", "t_n"), ("a.sql", 3));
+    assert_eq!(part(&read, "t", "t_u"), ("a.sql", 3));
+}
+
+#[test]
+fn windows_line_ends_and_multi_byte_text_do_not_shift_lines() {
+    let text = "\u{feff}-- préambule 日本\r\nCREATE TABLE \"é\" (n text DEFAULT '日本\r\nü');\r\n\
+                /* ünï\r\n*/\r\nCREATE VIEW v AS SELECT n FROM \"é\";\r\n";
+    let read = read_ddl(EngineKind::Postgres, "db", None, &[named("a.sql", text)]);
+    assert_eq!(read.reports, []);
+    assert_eq!(place(&read, "é"), ("a.sql", 2));
+    assert_eq!(place(&read, "v"), ("a.sql", 6));
+}
+
+#[test]
+fn a_sqlite_table_is_found_in_any_case_and_keeps_the_spelling_of_its_create() {
+    let read = |engine: EngineKind, text: &str| read_ddl(engine, "db", None, &[file(text)]);
+    let sqlite = EngineKind::Sqlite;
+    let made = "CREATE TABLE Orders (a INT);
+                CREATE VIEW Big AS SELECT a FROM Orders;
+                CREATE INDEX i ON ORDERS (a);
+                ALTER TABLE orders ADD COLUMN b INT CHECK (b > 0);
+                CREATE TRIGGER r AFTER INSERT ON oRDERS BEGIN SELECT 1; END;
+                CREATE TRIGGER s INSTEAD OF INSERT ON [BIG] BEGIN SELECT 1; END;
+                COMMENT ON TABLE ORDERS IS 'one';
+                COMMENT ON COLUMN orders.a IS 'two';
+                COMMENT ON TRIGGER R ON orders IS 'three';";
+    let of = read(sqlite, made);
+    assert_eq!(of.reports, []);
+    let names: Vec<&str> = of.model.schemas[0]
+        .objects
+        .iter()
+        .map(|o| o.meta.name.as_str())
+        .collect();
+    assert_eq!(names, ["Orders", "Big", "r", "s"]);
+    let table = object(&of, "Orders");
+    assert_eq!(table.meta.comment.as_deref(), Some("one"));
+    let Body::Table(t) = &table.body else {
+        panic!("a table");
+    };
+    assert_eq!(t.indexes[0].name, "i");
+    assert_eq!(t.columns.len(), 2);
+    assert_eq!(t.columns[0].comment.as_deref(), Some("two"));
+    assert_eq!(object(&of, "r").meta.comment.as_deref(), Some("three"));
+    for (trigger, on) in [("r", "Orders"), ("s", "Big")] {
+        let Body::Trigger(t) = &object(&of, trigger).body else {
+            panic!("a trigger");
+        };
+        assert_eq!(t.table.1, on);
+    }
+
+    let gone = read(
+        sqlite,
+        &format!("{made} DROP VIEW big; DROP TABLE IF EXISTS ORDERS;"),
+    );
+    assert_eq!(gone.reports, []);
+    let relations = gone.model.schemas[0].objects.iter();
+    assert_eq!(relations.filter(|o| o.meta.kind.is_relation()).count(), 0);
+
+    // MySQL and MariaDB may tell tables apart by case.
+    for engine in [EngineKind::MySql, EngineKind::MariaDb] {
+        let of = read(
+            engine,
+            "CREATE TABLE t (a INT); CREATE INDEX i ON T (a); ALTER TABLE T ADD COLUMN b INT;
+             DROP TABLE T;",
+        );
+        assert_eq!(of.reports.len(), 3, "{engine:?}: {:#?}", of.reports);
+    }
+}
+
+#[test]
+fn a_sqlite_foreign_key_and_a_second_table_are_found_in_any_case() {
+    let read = |engine: EngineKind, text: &str| read_ddl(engine, "db", None, &[file(text)]);
+    let text = "CREATE TABLE t (id INT PRIMARY KEY);
+                CREATE TABLE MAIN.c (a INT REFERENCES T);
+                CREATE TABLE T (b INT);";
+    let of = read(EngineKind::Sqlite, text);
+    let said: Vec<&str> = of.reports.iter().map(|r| r.message.as_str()).collect();
+    assert_eq!(said, ["main.T is defined twice"]);
+    assert_eq!(
+        of.model.schemas.len(),
+        1,
+        "one schema however it is written"
+    );
+    let Body::Table(c) = &object(&of, "c").body else {
+        panic!("a table");
+    };
+    let f = c.constraints.iter().find_map(|c| c.foreign.as_ref());
+    let f = f.expect("a foreign key");
+    assert_eq!((f.schema.as_str(), f.table.as_str()), ("main", "t"));
+    assert_eq!(f.columns, ["id"]);
+
+    // Elsewhere the two are different tables.
+    for (engine, q) in [
+        (EngineKind::Postgres, '"'),
+        (EngineKind::Cockroach, '"'),
+        (EngineKind::MySql, '`'),
+        (EngineKind::MariaDb, '`'),
+    ] {
+        let of = read(
+            engine,
+            &format!(
+                "CREATE TABLE t (id INT PRIMARY KEY);
+                 CREATE TABLE c (a INT, FOREIGN KEY (a) REFERENCES {q}T{q} (id));"
+            ),
+        );
+        let missing = of
+            .reports
+            .iter()
+            .filter(|r| r.message.contains("no file defines"));
+        assert_eq!(missing.count(), 1, "{engine:?}: {:#?}", of.reports);
+        let of = read(
+            engine,
+            &format!("CREATE TABLE t (a INT); CREATE TABLE {q}T{q} (b INT);"),
+        );
+        assert_eq!(of.reports, [], "{engine:?}");
+    }
+}
+
+#[test]
+fn only_a_table_or_view_lends_a_foreign_key_its_spelling() {
+    let text = "CREATE TABLE a (x INT PRIMARY KEY);
+                CREATE TRIGGER T AFTER INSERT ON a BEGIN SELECT 1; END;
+                CREATE TABLE c (y INT REFERENCES t);";
+    let of = read_ddl(EngineKind::Sqlite, "db", None, &[file(text)]);
+    let said: Vec<&str> = of.reports.iter().map(|r| r.message.as_str()).collect();
+    assert_eq!(said, ["main.c refers to main.t, which no file defines"]);
+}
+
+#[test]
+fn a_name_in_brackets_is_read_as_it_is() {
+    let text = "CREATE TABLE [a\"\"b] ([c``d] INT); CREATE INDEX [i\"\"] ON [a\"\"b] ([c``d]);";
+    let of = read_ddl(EngineKind::Sqlite, "db", None, &[file(text)]);
+    assert_eq!(of.reports, []);
+    let Body::Table(t) = &object(&of, "a\"\"b").body else {
+        panic!("a table");
+    };
+    assert_eq!(t.columns[0].name, "c``d");
+    assert_eq!(t.indexes[0].name, "i\"\"");
 }

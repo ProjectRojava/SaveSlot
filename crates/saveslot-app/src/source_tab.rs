@@ -6,8 +6,8 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Editor, EditorState, RopeExt as _};
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    AppContext as _, ClipboardItem, Context, Entity, EventEmitter, IntoElement, ParentElement as _,
-    Render, Styled as _, Task, Window, div,
+    AppContext as _, ClipboardItem, Context, Entity, EventEmitter, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, Styled as _, Task, Window, div,
 };
 use saveslot_model::relation_kind_of;
 
@@ -20,6 +20,8 @@ use saveslot_core::timing::ActionTag;
 pub enum SourceTabEvent {
     /// "Open in new query tab".
     OpenQuery { database: String, sql: String },
+    /// "Edit…": open the object in its editor.
+    Edit(ObjectRef),
 }
 
 impl EventEmitter<SourceTabEvent> for SourceTab {}
@@ -32,6 +34,22 @@ pub fn fetch_source(
 ) -> Task<Result<String, String>> {
     if let Some(text) = conns.read(cx).object_source(&o.database, &o.id) {
         return Task::ready(Ok(text));
+    }
+    let c = conns.read(cx);
+    // Without a server there is nothing to describe: the model is all there is.
+    if relation_kind_of(o.kind).is_some() && !c.runs_statements() {
+        let engine = c.session.info().engine;
+        let Some(model) = c.models.get(&o.database).and_then(|m| m.model.clone()) else {
+            return Task::ready(Err(t!(
+                "source-none",
+                name = o.name.clone(),
+                kind = o.kind.label()
+            )));
+        };
+        let (schema, name) = (o.schema.clone(), o.name.clone());
+        return cx.background_spawn(async move {
+            saveslot_schema::ddl_text(&model, engine, &schema, &name).map_err(|e| e.to_string())
+        });
     }
     let weak = conns.downgrade();
     let o = o.clone();
@@ -78,6 +96,8 @@ enum Phase {
 
 pub struct SourceTab {
     object: ObjectRef,
+    /// The object has an editor of its own to go to.
+    editable: bool,
     phase: Phase,
     editor: Option<Entity<EditorState>>,
     /// A line (1-based) to put the cursor on once the text is shown (a source search result).
@@ -107,7 +127,9 @@ impl SourceTab {
             })
             .ok();
         });
+        let caps = conns.read(cx).session.info().capabilities;
         Self {
+            editable: crate::sidebar::has_editor(object.kind, caps),
             object,
             phase: Phase::Loading,
             editor: None,
@@ -168,6 +190,15 @@ impl Render for SourceTab {
             });
         }
         let (copy, open) = (text.clone(), text);
+        let edit = self.editable.then(|| {
+            Button::new("source-edit")
+                .debug_selector(|| "source-edit".into())
+                .small()
+                .label("Edit…")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.emit(SourceTabEvent::Edit(this.object.clone()));
+                }))
+        });
         let db = self.object.database.clone();
         v_flex()
             .size_full()
@@ -176,6 +207,7 @@ impl Render for SourceTab {
             .child(
                 h_flex()
                     .gap_2()
+                    .children(edit)
                     .child(
                         Button::new("copy-source")
                             .small()

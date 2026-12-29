@@ -8,14 +8,24 @@ mod secrets;
 
 use std::collections::BTreeMap;
 
+use serde::Deserialize as _;
+use serde::de::IntoDeserializer as _;
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
 use uuid::Uuid;
 
-pub use secrets::{SecretFound, check_secrets};
+pub(crate) use secrets::holds_secret;
+pub use secrets::{SecretFound, check_secrets, is_secret_name, is_secret_parameter};
 
-use crate::profile::{AuthSource, ConnectionProfile, Transport};
+use crate::EngineKind;
+use crate::careful::CarefulPart;
+use crate::profile::{
+    AuthSource, ConnectionProfile, DdlSettings, SavedProfile, Transport, complete_saved_profile,
+};
 
-pub const WORKSPACE_FORMAT: i64 = 1;
+/// The newest format this version reads and writes.
+pub const WORKSPACE_FORMAT: i64 = 2;
+/// What a workspace is written as until it holds a DDL folder, which SaveSlot 0.9 cannot read.
+const BASE_FORMAT: i64 = 1;
 
 /// Why a workspace file could not be read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -23,6 +33,18 @@ pub const WORKSPACE_FORMAT: i64 = 1;
 pub struct FormatError {
     pub line: Option<usize>,
     pub message: String,
+}
+
+impl FormatError {
+    pub(crate) fn from_toml(text: &str, e: &toml_edit::TomlError) -> Self {
+        Self {
+            line: e
+                .span()
+                .and_then(|s| text.get(..s.start))
+                .map(|before| before.matches('\n').count() + 1),
+            message: e.message().to_string(),
+        }
+    }
 }
 
 /// A path inside the workspace folder, with `/` separators. The folder itself is [`RelPath::root`].
@@ -119,7 +141,7 @@ pub fn secret_key(workspace: Uuid, p: &ConnectionProfile) -> Uuid {
         Transport::HttpConnect { host, port, user } => format!("http {host:?} {port} {user:?}"),
     };
     // Debug-quoted, so no value can imitate the separator.
-    let target = format!(
+    let mut target = format!(
         "{}|{}|{:?}|{}|{:?}|{:?}|{transport}|{:?}|{:?}|{:?}|{:?}",
         p.id,
         p.engine.display_name(),
@@ -132,6 +154,10 @@ pub fn secret_key(workspace: Uuid, p: &ConnectionProfile) -> Uuid {
         p.options.get("options"),
         p.sqlite.as_ref().map(|s| &s.path),
     );
+    // Added only when there is one: the keys of other data sources must not change.
+    if let Some(ddl) = &p.ddl {
+        target.push_str(&format!("|{:?}", ddl.path));
+    }
     Uuid::new_v5(&workspace, target.as_bytes())
 }
 
@@ -140,28 +166,18 @@ fn sanitise(mut p: ConnectionProfile) -> (ConnectionProfile, Vec<String>) {
     let mut warnings = Vec::new();
     let name = p.name.clone();
     let mut warn = |what: &str| warnings.push(format!("{name}: {what} ignored in a workspace."));
-    if !p.session.startup_script.is_empty() {
-        p.session.startup_script.clear();
-        warn("the startup script is");
-    }
-    if !p.session.extra_sets.is_empty() {
-        p.session.extra_sets.clear();
-        warn("the extra SET lines are");
-    }
-    if !shareable_source(&p.auth_source) {
-        p.auth_source = AuthSource::Keychain;
-        warn("the password source is");
-    }
-    // A client certificate signs for whoever the file says to connect to.
-    if p.tls.client_cert.take().is_some() | p.tls.client_key.take().is_some() {
-        warn("the client certificate is");
-    }
-    // The server's `options` parameter can SET anything; only CockroachDB's cluster routing stays.
-    let routing_only = |v: &str| v.split_whitespace().all(|t| t.starts_with("--cluster="));
-    let before = p.options.len();
-    p.options.retain(|k, v| k == "options" && routing_only(v));
-    if p.options.len() != before {
-        warn("connection options are");
+    for part in CarefulPart::ALL {
+        if !part.is_in(&p) {
+            continue;
+        }
+        part.take_out(&mut p);
+        warn(match part {
+            CarefulPart::StartupScript => "the startup script is",
+            CarefulPart::SessionSets => "the extra SET lines are",
+            CarefulPart::PasswordSource => "the password source is",
+            CarefulPart::ClientCertificate => "the client certificate is",
+            CarefulPart::Options => "connection options are",
+        });
     }
     p.proxy_password = None;
     (p, warnings)
@@ -177,22 +193,88 @@ pub fn not_shareable(p: &ConnectionProfile) -> Vec<String> {
 
 /// Whether a committed file may name `source` as the password source.
 pub fn shareable_source(source: &AuthSource) -> bool {
-    matches!(
-        source,
-        AuthSource::Keychain | AuthSource::AskEveryTime | AuthSource::RememberUntilRestart
-    )
+    !source.is_external()
+}
+
+/// Whether a DDL folder, or one of the files it reads first, is named by a path that could leave
+/// the folder it is relative to.
+pub fn leaves_workspace(ddl: &DdlSettings) -> bool {
+    ddl.path.to_str().and_then(RelPath::new).is_none()
+        || ddl.read_first.iter().any(|e| RelPath::new(e).is_none())
+}
+
+/// Leaves out a DDL folder that points outside the workspace, and writes the path of one inside it
+/// the one way (`.`, or with `/`), so its key does not depend on how it was typed.
+fn confine(mut p: ConnectionProfile) -> Result<ConnectionProfile, String> {
+    if let Some(ddl) = &mut p.ddl {
+        let inside = ddl.path.to_str().and_then(RelPath::new);
+        match inside {
+            Some(path) if !leaves_workspace(ddl) => ddl.path = path.key().into(),
+            _ => {
+                return Err(format!(
+                    "{}: left out, because it points outside the workspace.",
+                    p.name
+                ));
+            }
+        }
+    }
+    Ok(p)
 }
 
 /// A table as a profile, unsanitised.
-fn read_source(t: &Table) -> Result<ConnectionProfile, String> {
+pub(crate) fn read_source(t: &Table) -> Result<ConnectionProfile, String> {
+    read_entry(source_entry(t)?)
+}
+
+/// The database type of an entry, if this version has none of that name.
+fn unknown_kind(t: &Table) -> Option<&str> {
+    let kind = t.get("engine")?.as_str()?;
+    let known = EngineKind::deserialize(kind.into_deserializer());
+    known.map_err(|_: serde::de::value::Error| kind).err()
+}
+
+/// The entry as plain values.
+pub(crate) fn source_entry(t: &Table) -> Result<toml::Table, String> {
     let mut doc = DocumentMut::new();
     *doc.as_table_mut() = t.clone();
-    toml::from_str(&doc.to_string()).map_err(|e| e.message().to_string())
+    toml::from_str(&doc.to_string()).map_err(|e: toml::de::Error| e.message().to_string())
+}
+
+pub(crate) fn read_entry(mut entry: toml::Table) -> Result<ConnectionProfile, String> {
+    complete_saved_profile(&mut entry);
+    entry
+        .try_into()
+        .map_err(|e: toml::de::Error| e.message().to_string())
 }
 
 fn source_table(p: &ConnectionProfile) -> Option<Table> {
-    let text = toml::to_string(p).ok()?;
-    Some(text.parse::<DocumentMut>().ok()?.as_table().clone())
+    let text = toml::to_string(&SavedProfile(p)).ok()?;
+    let mut table = text.parse::<DocumentMut>().ok()?.as_table().clone();
+    set_positions(&mut table, None);
+    Some(table)
+}
+
+/// Says where in the text `table` and the tables inside it are written. A table parsed on its own
+/// keeps the places it had there, and `to_text` would sort it by them in among the others.
+pub(crate) fn set_positions(table: &mut Table, at: Option<isize>) {
+    table.set_position(at);
+    for (_, item) in table.iter_mut() {
+        match item {
+            Item::Table(inner) => set_positions(inner, at),
+            Item::ArrayOfTables(all) => all.iter_mut().for_each(|t| set_positions(t, at)),
+            _ => {}
+        }
+    }
+}
+
+/// The furthest place in the text of `table` or a table inside it.
+pub(crate) fn last_position(table: &Table) -> Option<isize> {
+    let inside = table.iter().filter_map(|(_, item)| match item {
+        Item::Table(inner) => last_position(inner),
+        Item::ArrayOfTables(all) => all.iter().filter_map(last_position).max(),
+        _ => None,
+    });
+    inside.chain(table.position()).max()
 }
 
 /// Writes `new` over `entry`. `old` is what SaveSlot would write for the entry as it was: a key
@@ -228,22 +310,15 @@ pub struct WorkspaceDoc {
 impl WorkspaceDoc {
     pub fn new(id: Uuid) -> Self {
         let mut doc = DocumentMut::new();
-        doc["format"] = value(WORKSPACE_FORMAT);
+        doc["format"] = value(BASE_FORMAT);
         doc["id"] = value(id.to_string());
         Self { doc }
     }
 
     pub fn parse(text: &str) -> Result<Self, FormatError> {
-        let doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| {
-            let line = e
-                .span()
-                .and_then(|s| text.get(..s.start))
-                .map(|before| before.matches('\n').count() + 1);
-            FormatError {
-                line,
-                message: e.message().to_string(),
-            }
-        })?;
+        let doc: DocumentMut = text
+            .parse()
+            .map_err(|e: toml_edit::TomlError| FormatError::from_toml(text, &e))?;
         let id = doc.get("id").and_then(Item::as_str);
         if id.is_none_or(|s| Uuid::parse_str(s).is_err()) {
             return Err(FormatError {
@@ -283,26 +358,33 @@ impl WorkspaceDoc {
         let mut out: Vec<ConnectionProfile> = Vec::new();
         let mut warnings = Vec::new();
         for table in self.source_tables() {
+            let name = table.get("name").and_then(Item::as_str).unwrap_or("?");
             if let Err(found) = check_secrets("workspace.toml", &table.to_string()) {
-                let name = table.get("name").and_then(Item::as_str).unwrap_or("?");
                 warnings.push(format!(
                     "{name}: {} looks like {}. Take it out of the file.",
                     found.key, found.what
                 ));
             }
-            match read_source(table) {
-                Ok(p) if out.iter().any(|o| o.id == p.id) => {
+            match read_source(table).map(confine) {
+                Ok(Err(outside)) => warnings.push(outside),
+                Ok(Ok(p)) if out.iter().any(|o| o.id == p.id) => {
                     warnings.push(format!(
                         "{}: a second data source with the same id.",
                         p.name
                     ));
                 }
-                Ok(p) => {
+                Ok(Ok(p)) => {
                     let (p, w) = sanitise(p);
                     out.push(p);
                     warnings.extend(w);
                 }
-                Err(e) => warnings.push(format!("A data source could not be read: {e}")),
+                Err(e) => warnings.push(match unknown_kind(table) {
+                    Some(kind) => format!(
+                        "{name}: left out, because this SaveSlot does not know the database type \
+                         \"{kind}\". A newer SaveSlot may."
+                    ),
+                    None => format!("{name}: left out, because it cannot be read: {e}"),
+                }),
             }
         }
         (out, warnings)
@@ -315,7 +397,9 @@ impl WorkspaceDoc {
     }
 
     pub fn set_source(&mut self, p: &ConnectionProfile) {
-        let Some(new) = source_table(p) else { return };
+        let Some(mut new) = source_table(p) else {
+            return;
+        };
         let position = self.source_position(p.id);
         let all = self
             .doc
@@ -332,7 +416,16 @@ impl WorkspaceDoc {
                     .unwrap_or_default();
                 merge(entry, &old, &new);
             }
-            None => all.push(new),
+            None => {
+                // After every table of the entries before, in whatever order theirs were written.
+                let end = all.iter().filter_map(last_position).max();
+                set_positions(&mut new, end);
+                all.push(new);
+            }
+        }
+        let format = self.doc.get("format").and_then(Item::as_integer);
+        if p.ddl.is_some() && format.is_none_or(|f| f < WORKSPACE_FORMAT) {
+            self.doc["format"] = value(WORKSPACE_FORMAT);
         }
     }
 

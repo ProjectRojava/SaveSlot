@@ -21,7 +21,7 @@ Throwaway code lives in `spikes/` (excluded from the workspace). Environment: Ub
 | S26 | DDL on PostgreSQL and CockroachDB | **Go**: CockroachDB runs schema changes one statement at a time. See [ADR-059](ADR-059-schema-code-and-runner.md) |
 | (ADR-082) | MySQL and MariaDB driver | **Go: `mysql_async`.** `sqlx` lacks `LOAD DATA LOCAL` input, MariaDB `ed25519` and keyless `caching_sha2_password`. Neither takes a caller-supplied stream. See [ADR-082](ADR-082-mysql-driver.md) and `spikes/mysql-driver/RESULTS.md` |
 | S24 | `gix` for read-only Git | **Go**: status of 10,000 files in about 10 ms; open repositories with reduced trust. See [S24](#s24-gix-read-only-git-phase-17a-go) |
-| S25 | `pldbgapi` for a PL/pgSQL debugger | **Not run**: needs a download. See [S25](#s25-pldbgapi-phase-17a-not-run) |
+| S25 | `pldbgapi` for a PL/pgSQL debugger | **Closed, not needed**: [ADR-106](ADR-106-recorded-runs.md) records a run instead. See [S25](#s25-pldbgapi-phase-17a-not-run) |
 
 ## S6 `DataTable` fitness (go)
 
@@ -379,6 +379,8 @@ Also: 112 crates in the `gix` tree, 59 of them new to `Cargo.lock`. Not checked:
 Decision: **go** for 17e with `gix`, under the rules in [ADR-085](ADR-085-workspaces.md#git-spike-s24-go).
 
 ## S25 `pldbgapi` (Phase 17a, not run)
+
+**Closed on 2026-12-27 as not needed:** SaveSlot records a run and replays it ([ADR-106](ADR-106-recorded-runs.md)), without the extension.
 
 The extension is not in the `postgres:18` image the tests use, and installing it needs a download, which was not approved. No debug session was driven, so there is **no go or no-go** for 17l.
 

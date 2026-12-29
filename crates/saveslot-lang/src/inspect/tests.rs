@@ -243,6 +243,20 @@ fn the_shipped_page_is_the_generated_one() {
 }
 
 #[test]
+fn every_link_within_the_page_has_its_target() {
+    let page = user_docs();
+    let links: Vec<&str> = page
+        .split("](#")
+        .skip(1)
+        .filter_map(|rest| rest.split(')').next())
+        .collect();
+    assert_eq!(links.len(), registry().len());
+    for link in links {
+        assert!(page.contains(&format!("<a id=\"{link}\"></a>")), "{link}");
+    }
+}
+
+#[test]
 fn an_unbounded_write_is_an_error_on_a_production_connection_and_a_warning_elsewhere() {
     let sql = "DELETE FROM users";
     let at = |production| {
@@ -573,4 +587,33 @@ fn json_literals_are_coloured_by_what_they_hold() {
     assert_eq!(kinds, [S::Key, S::Number, S::String, S::Keyword]);
     // Nothing is coloured when the statement does not parse.
     assert!(json_spans(&analyse("SELECT '{}'::jsonb FROM FROM", None, false)).is_empty());
+}
+
+#[test]
+fn a_sqlite_rowid_key_is_never_null_for_not_in() {
+    let mut db = ModelBuilder::new(EngineKind::Sqlite)
+        .table("main", "t", &[("id", "INTEGER"), ("code", "TEXT")])
+        .check("main", "t", "true")
+        .database();
+    for object in db.schemas.iter_mut().flat_map(|s| &mut s.objects) {
+        if let Body::Table(t) = &mut object.body {
+            // `id INTEGER PRIMARY KEY`, which declares no NOT NULL.
+            t.constraints[0].kind = ConstraintKind::PrimaryKey;
+            t.constraints[0].columns = vec!["id".into()];
+        }
+    }
+    let model = Arc::new(ModelSnapshot::new(EngineKind::Sqlite, Arc::new(db)));
+    let warned = |column: &str| {
+        let a = Analysis::new(
+            &format!("SELECT * FROM t WHERE id NOT IN (SELECT {column} FROM t)"),
+            Dialect::Sqlite,
+            model.clone(),
+            FileContext::default(),
+        );
+        inspect(&a, &everything())
+            .iter()
+            .any(|f| f.inspection == "not-in-nullable")
+    };
+    assert!(!warned("id"));
+    assert!(warned("code"));
 }

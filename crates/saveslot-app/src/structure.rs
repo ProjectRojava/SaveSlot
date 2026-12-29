@@ -356,6 +356,7 @@ impl StructureTab {
             .children(hint.map(|h| ui::caption(h.to_owned(), cx)))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(key, cx)));
         let card = v_flex()
+            .id(SharedString::from(format!("{key}-card")))
             .w_full()
             .border_1()
             .border_color(theme.border)
@@ -642,7 +643,7 @@ impl StructureTab {
                             .px(ui::space::SM)
                             .py(px(3.))
                             .rounded(ui::RADIUS)
-                            .bg(identity.opacity(0.14))
+                            .bg(crate::theme::tint(identity, 0.14, cx))
                             .text_color(identity)
                             .text_size(ui::text::SM)
                             .child(Icon::new(icon).size_3p5())

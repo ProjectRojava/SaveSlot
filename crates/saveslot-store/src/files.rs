@@ -236,6 +236,23 @@ pub fn create_file(path: &Path) -> Result<(), FileError> {
     Ok(())
 }
 
+/// Writes `text` to a new file, and makes the folder it is in. What is already there is never
+/// replaced.
+pub fn create_text(path: &Path, text: &str) -> Result<(), FileError> {
+    if text.len() as u64 > MAX_TEXT_FILE {
+        return Err(FileError::TooLarge);
+    }
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let written = write_new(path, text.as_bytes(), None).map_err(FileError::from);
+    if !matches!(written, Ok(()) | Err(FileError::Exists)) {
+        // Half of a script is not to be found there.
+        let _ = fs::remove_file(path);
+    }
+    written
+}
+
 pub fn create_dir(path: &Path) -> Result<(), FileError> {
     Ok(fs::create_dir(path)?)
 }
@@ -269,6 +286,22 @@ mod tests {
 
     fn dir() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()
+    }
+
+    #[test]
+    fn a_new_file_never_replaces_one() {
+        let d = dir();
+        let path = d.path().join("new/a.sql");
+        create_text(&path, "select 1;\n").unwrap();
+        assert!(matches!(create_text(&path, "x"), Err(FileError::Exists)));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "select 1;\n");
+        let large = " ".repeat(MAX_TEXT_FILE as usize + 1);
+        let other = d.path().join("b.sql");
+        assert!(matches!(
+            create_text(&other, &large),
+            Err(FileError::TooLarge)
+        ));
+        assert!(!other.exists());
     }
 
     #[test]

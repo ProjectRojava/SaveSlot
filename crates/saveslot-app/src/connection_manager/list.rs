@@ -2,6 +2,7 @@
 //! hold, connections under them, and drag and drop to move either into a folder. Which rows exist
 //! and how the lines run is decided in `saveslot_core::folders`.
 
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::label::Label;
@@ -23,7 +24,7 @@ use crate::actions::*;
 use crate::engine_icon::EngineIcon;
 use crate::i18n::t;
 use crate::state::AppState;
-use crate::theme::{env_color, folder_color, is_dark};
+use crate::theme::{env_color, folder_color};
 use crate::ui;
 
 /// Width of one level of the tree; the line runs down its middle.
@@ -110,19 +111,16 @@ fn tree_lines(colors: &[Hsla], continues: &[bool], height: f32) -> impl IntoElem
 
 impl ConnectionManager {
     /// A folder's colour: its environment colour when it has one, else one of its own.
-    fn color_of_folder(&self, path: &str, paths: &[String], dark: bool) -> Hsla {
+    fn color_of_folder(&self, path: &str, paths: &[String], cx: &gpui_kit::App) -> Hsla {
         self.folders
             .iter()
             .find(|f| f.path == path)
             .and_then(|f| f.color)
-            .and_then(|tag| env_color(tag, dark))
-            .unwrap_or_else(|| {
-                folder_color(paths.iter().position(|p| p == path).unwrap_or(0), dark)
-            })
+            .and_then(|tag| env_color(tag, cx))
+            .unwrap_or_else(|| folder_color(paths.iter().position(|p| p == path).unwrap_or(0), cx))
     }
 
     pub(super) fn render_rows(&self, tree: Vec<Row>, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let dark = is_dark(cx);
         let paths: Vec<String> = folders::all_paths(&self.profiles, &self.folders)
             .into_iter()
             .collect();
@@ -142,7 +140,7 @@ impl ConnectionManager {
                     collapsed,
                 } => {
                     inside.truncate(depth);
-                    let color = self.color_of_folder(&path, &paths, dark);
+                    let color = self.color_of_folder(&path, &paths, cx);
                     let element = self
                         .render_folder(n, path, depth, count, collapsed, color, cx)
                         .into_any_element();
@@ -185,7 +183,6 @@ impl ConnectionManager {
         color: Hsla,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let dark = is_dark(cx);
         let muted = cx.theme().muted_foreground;
         let own = self
             .folders
@@ -194,12 +191,18 @@ impl ConnectionManager {
             .and_then(|f| f.color)
             .unwrap_or(EnvTag::None);
         let is_sel = self.selected_folder.as_deref() == Some(path.as_str());
-        let drop_bg = color.opacity(0.35);
-        let tint = color.opacity(if depth == 0 { 0.16 } else { 0.09 });
+        let drop_bg = crate::theme::tint(color, 0.35, cx);
+        let tint = crate::theme::tint(color, if depth == 0 { 0.16 } else { 0.09 }, cx);
+        let hover_tint = crate::theme::tint(color, 0.24, cx);
         let folder_backdrop = cx.theme().background.blend(tint);
         let [click, select, add, sub, into] = std::array::from_fn(|_| path.clone());
         h_flex()
             .id(("folder", n))
+            .role(gpui_kit::Role::ListItem)
+            .aria_label(t!("connections-folder-named", name = folders::leaf(&path)))
+            .aria_selected(is_sel)
+            .aria_expanded(!collapsed)
+            .test_support()
             .flex_1()
             .min_w_0()
             .h(px(FOLDER_HEIGHT))
@@ -208,10 +211,18 @@ impl ConnectionManager {
             .pr(ui::space::SM)
             .rounded(ui::radius(cx))
             .border(ui::border_width(cx))
-            .border_color(color.opacity(if is_sel { 0.9 } else { 0.25 }))
+            .border_color(crate::theme::edge(
+                color,
+                if is_sel { 0.9 } else { 0.25 },
+                cx,
+            ))
+            // Every folder has a full edge there, so the selected one has a thicker one.
+            .when(is_sel && crate::theme::is_high_contrast(cx), |el| {
+                el.border_2()
+            })
             .bg(tint)
             .cursor_pointer()
-            .hover(move |s| s.bg(color.opacity(0.24)))
+            .hover(move |s| s.bg(hover_tint))
             .child(
                 Icon::new(if collapsed {
                     IconName::ChevronRight
@@ -248,7 +259,7 @@ impl ConnectionManager {
                 ),
             )
             .child(ui::caption(t!("connections-folder-count", n = count), cx))
-            .children(env_badge(own, dark, folder_backdrop, cx))
+            .children(env_badge(own, folder_backdrop, cx))
             .child(ui::spacer())
             .child(
                 Button::new(("folder-add", n))
@@ -303,10 +314,9 @@ impl ConnectionManager {
     }
 
     fn render_profile(&self, i: usize, now: u64, cx: &mut Context<Self>) -> impl IntoElement {
-        let dark = is_dark(cx);
         let muted = cx.theme().muted_foreground;
         let (selected_bg, hover_bg) = (cx.theme().list_active, cx.theme().list_hover);
-        let drop_bg = cx.theme().primary.opacity(0.2);
+        let drop_bg = crate::theme::tint(cx.theme().primary, 0.2, cx);
         let pixel = crate::theme::is_pixel(cx);
         let (primary, border, tile_bg) =
             (cx.theme().primary, cx.theme().border, cx.theme().secondary);
@@ -326,19 +336,25 @@ impl ConnectionManager {
             .w(px(3.))
             .h(px(28.))
             .rounded(ui::radius(cx))
-            .bg(env_color(shown, dark).unwrap_or(cx.theme().transparent));
+            .bg(env_color(shown, cx).unwrap_or(cx.theme().transparent));
         let st = cx.global::<AppState>();
         let used = details::age(now, st.last_used(p.id));
         // Which server it reached last time, so similar names are told apart at a glance.
-        let server = st.last_server(p.id).map(str::to_owned);
-        let engine = p.engine_reached(server.as_deref());
+        let is_folder = p.ddl.is_some();
+        let server = if is_folder {
+            Some(t!("ddl-folder"))
+        } else {
+            st.last_server(p.id).map(str::to_owned)
+        };
+        let engine = p.engine_reached(st.last_server(p.id));
+        let networked = p.is_networked();
         // Name, environment and read-only together on the first line, the address under it; both
         // cut with an ellipsis rather than pushing the time away.
         let title = h_flex()
             .min_w_0()
             .gap(ui::space::SM)
             .child(div().min_w_0().truncate().child(p.name.clone()))
-            .children(env_badge(shown, dark, badge_backdrop, cx))
+            .children(env_badge(shown, badge_backdrop, cx))
             .children(self.is_shared(p.id).then(|| {
                 ui::badge_on(
                     t!("connections-workspace-badge"),
@@ -347,7 +363,7 @@ impl ConnectionManager {
                     cx,
                 )
             }))
-            .children(p.read_only.then(|| {
+            .children((p.read_only && !is_folder).then(|| {
                 Icon::new(IconName::Lock)
                     .size_3()
                     .flex_shrink_0()
@@ -362,6 +378,11 @@ impl ConnectionManager {
         };
         let row = h_flex()
             .id(("conn", i))
+            // Without a role and a name a screen reader skips the whole row.
+            .role(gpui_kit::Role::ListItem)
+            .aria_label(format!("{}, {}", p.name, p.summary()))
+            .aria_selected(is_sel)
+            .test_support()
             .flex_1()
             .min_w_0()
             .h(px(PROFILE_HEIGHT))
@@ -431,14 +452,16 @@ impl ConnectionManager {
             .on_drop(cx.listener(move |this, what: &Dragged, window, cx| {
                 this.drop_into(what, folder.as_deref(), window, cx)
             }))
-            .context_menu(|menu, _, _| {
+            .context_menu(move |menu, _, _| {
                 menu.menu(t!("connections-connect"), Box::new(Connect))
                     .menu(t!("connections-edit"), Box::new(EditConnection))
                     .menu(t!("connections-duplicate"), Box::new(DuplicateConnection))
-                    .menu(
-                        t!("connections-copy-string"),
-                        Box::new(CopyConnectionString),
-                    )
+                    .when(networked, |menu| {
+                        menu.menu(
+                            t!("connections-copy-string"),
+                            Box::new(CopyConnectionString),
+                        )
+                    })
                     .menu(t!("connections-move"), Box::new(MoveToFolder))
                     .separator()
                     .menu(t!("connections-delete"), Box::new(DeleteConnection))

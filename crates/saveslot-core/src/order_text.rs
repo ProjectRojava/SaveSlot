@@ -8,11 +8,15 @@ use crate::sql::{TokenKind, quote_ident, tokenize};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum OrderTextError {
-    #[error("column \"{0}\" is not in this table")]
+    #[error("Column \"{0}\" is not in this table.")]
     UnknownColumn(String),
-    #[error("the sort can only name columns, each with ASC or DESC; \"{0}\" is not understood")]
+    #[error("The sort can only name columns, each with ASC or DESC; \"{0}\" is not understood.")]
     Unsupported(String),
-    #[error("a column is missing before or after a comma")]
+    #[error(
+        "NULLS FIRST and NULLS LAST are not supported here. Name columns, each with ASC or DESC."
+    )]
+    NullsPlacement,
+    #[error("A column is missing before or after a comma.")]
     EmptyItem,
 }
 
@@ -50,12 +54,22 @@ pub fn parse_order<'a>(
             }
             (_, other) => return Err(OrderTextError::Unsupported((*other).to_owned())),
         }?;
-        let dir = match rest {
-            [] => Dir::Asc,
-            [(TokenKind::Word, w)] if w.eq_ignore_ascii_case("asc") => Dir::Asc,
-            [(TokenKind::Word, w)] if w.eq_ignore_ascii_case("desc") => Dir::Desc,
-            [(_, w), ..] => return Err(OrderTextError::Unsupported((*w).to_owned())),
+        let (dir, rest) = match rest {
+            [(TokenKind::Word, w), after @ ..] if w.eq_ignore_ascii_case("asc") => {
+                (Dir::Asc, after)
+            }
+            [(TokenKind::Word, w), after @ ..] if w.eq_ignore_ascii_case("desc") => {
+                (Dir::Desc, after)
+            }
+            _ => (Dir::Asc, rest),
         };
+        match rest {
+            [] => {}
+            [(TokenKind::Word, w), ..] if w.eq_ignore_ascii_case("nulls") => {
+                return Err(OrderTextError::NullsPlacement);
+            }
+            [(_, w), ..] => return Err(OrderTextError::Unsupported((*w).to_owned())),
+        }
         out.push((column, dir));
     }
     Ok(out)
@@ -139,10 +153,10 @@ mod tests {
             Err(OrderTextError::UnknownColumn("name".into())),
             "a quoted name matches exactly"
         );
-        assert!(matches!(
+        assert_eq!(
             parse_order("id NULLS FIRST", COLS),
-            Err(OrderTextError::Unsupported(w)) if w == "NULLS"
-        ));
+            Err(OrderTextError::NullsPlacement)
+        );
         assert!(matches!(
             parse_order("lower(email)", COLS),
             Err(OrderTextError::Unsupported(_))
@@ -152,6 +166,32 @@ mod tests {
             Err(OrderTextError::Unsupported(_))
         ));
         assert_eq!(parse_order("id,", COLS), Err(OrderTextError::EmptyItem));
+    }
+
+    #[test]
+    fn nulls_placement_is_named_whatever_stands_before_it() {
+        for text in ["id NULLS LAST", "id desc nulls last", "id ASC NULLS FIRST"] {
+            let e = parse_order(text, COLS).unwrap_err();
+            assert_eq!(
+                e.to_string(),
+                "NULLS FIRST and NULLS LAST are not supported here. Name columns, each with ASC \
+                 or DESC.",
+                "{text}"
+            );
+        }
+        // Anything else after the direction is what is pointed at, not the direction.
+        assert_eq!(
+            parse_order("id desc foo", COLS),
+            Err(OrderTextError::Unsupported("foo".into()))
+        );
+    }
+
+    #[test]
+    fn messages_start_with_a_capital_letter() {
+        for text in ["nope", "lower(email)", "id,"] {
+            let said = parse_order(text, COLS).unwrap_err().to_string();
+            assert!(said.starts_with(char::is_uppercase), "{said}");
+        }
     }
 
     #[test]

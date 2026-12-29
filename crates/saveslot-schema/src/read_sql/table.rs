@@ -1,6 +1,6 @@
 //! `CREATE TABLE`, and the columns and constraints it and `ALTER TABLE` share.
 
-use saveslot_core::EngineKind;
+use saveslot_core::{EngineKind, IndexKey};
 use saveslot_model::{
     Body, Column, Constraint, ConstraintKind, ForeignRef, GeneratedColumn, Identity, Index,
     ObjectKind, Partition, SequenceBody, SequenceOptions, TableBody,
@@ -39,6 +39,21 @@ fn blank(name: String, kind: ConstraintKind, columns: Vec<String>) -> Constraint
         initially_deferred: false,
         validated: true,
         check_expr: None,
+    }
+}
+
+fn unique_index(name: String, method: &str, keys: Vec<IndexKey>, primary: bool) -> Index {
+    Index {
+        name,
+        keys,
+        include: Vec::new(),
+        unique: true,
+        primary,
+        method: method.to_owned(),
+        predicate: None,
+        nulls_not_distinct: false,
+        hash_buckets: None,
+        definition: String::new(),
     }
 }
 
@@ -229,7 +244,7 @@ impl Reader {
         });
         if con.kind == ConstraintKind::PrimaryKey {
             for column in &mut body.columns {
-                // SQLite lets a key column hold NULL unless it says otherwise.
+                // SQLite's may hold NULL: the model has what is declared.
                 if self.engine != EngineKind::Sqlite && con.columns.contains(&column.name) {
                     column.nullable = false;
                 }
@@ -240,31 +255,45 @@ impl Reader {
         if con.kind == ConstraintKind::Unique
             && (self.engine == EngineKind::Cockroach || self.engine.is_mysql_family())
         {
-            body.indexes.push(Index {
-                name: con.name.clone(),
-                keys: con
-                    .columns
-                    .iter()
-                    .map(|c| saveslot_core::IndexKey {
-                        expr: c.clone(),
-                        ..saveslot_core::IndexKey::default()
-                    })
-                    .collect(),
-                include: Vec::new(),
-                unique: true,
-                primary: false,
-                method: if self.engine.is_mysql_family() {
-                    "BTREE".into()
-                } else {
-                    "btree".into()
-                },
-                predicate: None,
-                nulls_not_distinct: false,
-                hash_buckets: None,
-                definition: String::new(),
-            });
+            let method = if self.engine.is_mysql_family() {
+                "BTREE"
+            } else {
+                "btree"
+            };
+            let key = |c: &String| IndexKey {
+                expr: c.clone(),
+                ..IndexKey::default()
+            };
+            let keys = con.columns.iter().map(key).collect();
+            body.indexes
+                .push(unique_index(con.name.clone(), method, keys, false));
         }
         body.constraints.push(con);
+    }
+
+    /// A type as the engine takes it. In CockroachDB `integer` has eight bytes, while the model
+    /// has the name the server reports, which is that of four.
+    pub(super) fn type_name(&self, written: &str) -> String {
+        let known = |t: &str| t.eq_ignore_ascii_case("int") || t.eq_ignore_ascii_case("integer");
+        if self.engine == EngineKind::Cockroach {
+            // `t[]`, `t[3]`, `t ARRAY` and `t ARRAY[3]`; the length means nothing, and the server
+            // takes no array of arrays.
+            let words = written.trim_end();
+            let bare = words
+                .strip_suffix(']')
+                .and_then(|w| w.rsplit_once('['))
+                .filter(|(_, length)| length.trim().chars().all(|c| c.is_ascii_digit()))
+                .map_or(words, |(item, _)| item.trim_end());
+            let item = bare
+                .rsplit_once(char::is_whitespace)
+                .filter(|(_, last)| last.eq_ignore_ascii_case("array"))
+                .map_or(bare, |(item, _)| item.trim_end());
+            if known(item) {
+                let array = if item.len() < words.len() { "[]" } else { "" };
+                return format!("bigint{array}");
+            }
+        }
+        written.to_owned()
     }
 
     /// One column definition, with its inline constraints.
@@ -279,7 +308,7 @@ impl Reader {
         let type_name = if c.done() || at_clause(c) {
             String::new()
         } else {
-            c.until(at_clause).to_owned()
+            self.type_name(c.until(at_clause))
         };
         let mut column = Column {
             auto_increment: false,
@@ -365,7 +394,20 @@ impl Reader {
                 "PRIMARY" => {
                     c.expect("primary key")?;
                     c.eat("asc");
-                    c.eat("desc");
+                    let integer = column.type_name.eq_ignore_ascii_case("integer");
+                    if c.eat("desc") && integer && self.engine == EngineKind::Sqlite {
+                        // Not the rowid: the database has an index for it, which says so.
+                        body.indexes.push(unique_index(
+                            format!("sqlite_autoindex_{table}_1"),
+                            "btree",
+                            vec![IndexKey {
+                                expr: name.clone(),
+                                descending: true,
+                                ..IndexKey::default()
+                            }],
+                            true,
+                        ));
+                    }
                     let con = blank(
                         String::new(),
                         ConstraintKind::PrimaryKey,
@@ -408,6 +450,8 @@ impl Reader {
             column.type_name = int.to_owned();
             column.nullable = false;
             if self.engine == EngineKind::Cockroach {
+                // Whatever its size was asked to be: the values are row ids.
+                column.type_name = "bigint".to_owned();
                 column.default = Some("unique_rowid()".into());
             } else {
                 let sequence = format!("{table}_{name}_seq");

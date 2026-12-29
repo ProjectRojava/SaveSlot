@@ -23,6 +23,8 @@ pub enum TaskKind {
     Script,
     TestData,
     Maintenance,
+    /// A program of the user's own.
+    Tool,
 }
 
 impl TaskKind {
@@ -36,6 +38,7 @@ impl TaskKind {
             TaskKind::Script => "Script",
             TaskKind::TestData => "Test data",
             TaskKind::Maintenance => "Maintenance",
+            TaskKind::Tool => "Tool",
         }
     }
 }

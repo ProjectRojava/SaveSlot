@@ -79,6 +79,7 @@ fn schema() -> SchemaModel {
         fingerprint: None,
         objects: vec![child, parent, view],
         dependencies: Vec::new(),
+        below: None,
     }
 }
 

@@ -213,19 +213,23 @@ impl VirtualDialog {
                 k.ref_columns.join(", ")
             );
             list = list.child(
-                h_flex().gap_2().child(Label::new(text)).child(
-                    Button::new(("virtual-remove-key", i))
-                        .xsmall()
-                        .label("Remove")
-                        .with_variant(crate::ui::destructive(cx))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let mut declared = this.declared(cx);
-                            if i < declared.foreign_keys.len() {
-                                declared.foreign_keys.remove(i);
-                                this.save(declared, cx);
-                            }
-                        })),
-                ),
+                h_flex()
+                    .id(("virtual-key", i))
+                    .gap_2()
+                    .child(Label::new(text))
+                    .child(
+                        Button::new(("virtual-remove-key", i))
+                            .xsmall()
+                            .label("Remove")
+                            .with_variant(crate::ui::destructive(cx))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let mut declared = this.declared(cx);
+                                if i < declared.foreign_keys.len() {
+                                    declared.foreign_keys.remove(i);
+                                    this.save(declared, cx);
+                                }
+                            })),
+                    ),
             );
         }
         for (i, c) in declared.columns.iter().enumerate() {
@@ -234,6 +238,7 @@ impl VirtualDialog {
             }
             list = list.child(
                 h_flex()
+                    .id(("virtual-column", i))
                     .gap_2()
                     .child(Label::new(format!("{} = {}", c.name, c.expression)))
                     .child(
@@ -271,8 +276,12 @@ impl Render for VirtualDialog {
                 self.schema, self.table
             )))
             .child(self.entries(cx));
-        for p in problems {
-            body = body.child(Label::new(SharedString::from(p)).text_color(theme.warning));
+        for (n, p) in problems.into_iter().enumerate() {
+            body = body.child(
+                Label::new(SharedString::from(p))
+                    .id(("virtual-problem", n))
+                    .text_color(theme.warning),
+            );
         }
         body = body
             .child(Label::new("New virtual foreign key").text_color(theme.muted_foreground))

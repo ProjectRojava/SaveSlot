@@ -63,7 +63,7 @@ pub struct SearchIndex {
     entries: Vec<SearchEntry>,
 }
 
-/// Start of a name segment: first character, after `_`, `-`, a space or a dot, and a capital
+/// Start of a name segment: first character, after `_`, `-`, a space, a dot or a slash, and a capital
 /// after a lowercase letter or digit (a camel hump).
 fn segment_starts(name: &str) -> Vec<usize> {
     let mut out = Vec::new();
@@ -71,7 +71,7 @@ fn segment_starts(name: &str) -> Vec<usize> {
     for (i, c) in name.char_indices() {
         let start = match prev {
             None => true,
-            Some('_' | '-' | ' ' | '.') => c.is_alphanumeric(),
+            Some('_' | '-' | ' ' | '.' | '/') => c.is_alphanumeric(),
             Some(p) => c.is_uppercase() && (p.is_lowercase() || p.is_ascii_digit()),
         };
         if start {
@@ -88,7 +88,8 @@ fn eq_ci(a: char, b: char) -> bool {
 
 /// Match `query` against `name`. The tiers, best first: the whole name (ignoring case), a prefix,
 /// a word of the name, any substring, the query parts as prefixes of successive segments
-/// (`ord_it` → `order_items`, `oi` → `OrderItem`), and finally the query's letters in order (`ordit` → `order_items`).
+/// (`ord_it` → `order_items`, `oi` → `OrderItem`), and finally the query's letters in order (`ordit` → `order_items`, `usr` → `users`). Of a word that
+/// they are in they have the first one, or a short query would be in every longer sentence.
 pub fn fuzzy_match(name: &str, query: &str) -> Option<(i32, Vec<Range<usize>>)> {
     let q: Vec<char> = query.chars().filter(|c| !c.is_whitespace()).collect();
     if q.is_empty() {
@@ -177,14 +178,12 @@ pub fn fuzzy_match(name: &str, query: &str) -> Option<(i32, Vec<Range<usize>>)> 
             ));
         }
     }
-    // Letters in order, preferring segment starts and consecutive runs.
+    let letters: Vec<char> = n.iter().map(|(_, c)| *c).collect();
     let mut hl: Vec<Range<usize>> = Vec::new();
     let mut score = 100;
-    let mut pos = 0;
     let mut last: Option<usize> = None;
-    for &c in &q {
-        let found = (pos..n.len()).find(|&i| eq_ci(c, n[i].1))?;
-        if last == Some(found.wrapping_sub(1)) && found > 0 {
+    for found in letters_in_order(&letters, &q, &seg)? {
+        if last.is_some_and(|l| l + 1 == found) {
             score += 6;
             if let Some(r) = hl.last_mut() {
                 r.end = end_of(found);
@@ -196,9 +195,37 @@ pub fn fuzzy_match(name: &str, query: &str) -> Option<(i32, Vec<Range<usize>>)> 
             hl.push(range(found, found));
         }
         last = Some(found);
-        pos = found + 1;
     }
     Some((score - (n.len() - q.len()).min(60) as i32, hl))
+}
+
+/// Where the letters of `q` are in `name`, in order. A letter is the first of a segment, or in the
+/// segment of the letter before it.
+fn letters_in_order(name: &[char], q: &[char], seg: &[usize]) -> Option<Vec<usize>> {
+    let mut places: Vec<usize> = Vec::with_capacity(q.len());
+    let mut from = 0;
+    // The letter and place that lead nowhere, so that no way is tried twice.
+    let mut dead = vec![false; q.len() * name.len()];
+    while places.len() < q.len() {
+        let k = places.len();
+        let last = places.last().copied();
+        let fits = |i: usize| {
+            let same_segment = last.is_some_and(|l| !seg.iter().any(|&s| s > l && s <= i));
+            eq_ci(q[k], name[i]) && !dead[k * name.len() + i] && (same_segment || seg.contains(&i))
+        };
+        match (from..name.len()).find(|&i| fits(i)) {
+            Some(i) => {
+                places.push(i);
+                from = i + 1;
+            }
+            None => {
+                let i = places.pop()?;
+                dead[(k - 1) * name.len() + i] = true;
+                from = i + 1;
+            }
+        }
+    }
+    Some(places)
 }
 
 impl SearchIndex {

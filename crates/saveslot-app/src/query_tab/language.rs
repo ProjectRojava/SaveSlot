@@ -324,8 +324,27 @@ impl FixProvider {
         &self,
         text: &Rope,
         range: Range<usize>,
-        tx_blocks_wrap: bool,
+        cx: &gpui_kit::App,
     ) -> Vec<saveslot_lang::CodeAction> {
+        // A transaction already open, or an engine without transactions, makes the wrap meaningless.
+        let tx_blocks_wrap = self
+            .tab
+            .read_with(cx, |t, cx| {
+                t.tx_open()
+                    || !t
+                        .conns
+                        .read(cx)
+                        .session
+                        .info()
+                        .capabilities
+                        .contains(saveslot_core::Capabilities::TRANSACTIONS)
+            })
+            .unwrap_or(true);
+        // The dialog for a new table or column changes a database, so it needs a server.
+        let runs = self
+            .tab
+            .read_with(cx, |t, cx| t.conns.read(cx).runs_statements())
+            .unwrap_or(false);
         let s = self.shared.borrow();
         let masked = mask_params(&text.to_string(), s.dialect, s.patterns);
         // The findings belong to the newest analysis; a stale one would put edits in the wrong place.
@@ -333,8 +352,14 @@ impl FixProvider {
             return Vec::new();
         };
         let mut actions = saveslot_lang::code_actions(a, &s.findings, range);
-        actions
-            .retain(|c| c.kind != saveslot_lang::ActionKind::WrapInTransaction || !tx_blocks_wrap);
+        actions.retain(|c| {
+            use saveslot_lang::{ActionKind, Request};
+            let creates = matches!(
+                c.request,
+                Some(Request::CreateTable { .. } | Request::CreateColumn { .. })
+            );
+            (c.kind != ActionKind::WrapInTransaction || !tx_blocks_wrap) && (runs || !creates)
+        });
         actions
     }
 }
@@ -351,22 +376,8 @@ impl CodeActionProvider for FixProvider {
         _window: &mut Window,
         cx: &mut gpui_kit::App,
     ) -> Task<Result<Vec<lsp::CodeAction>>> {
-        // A transaction already open, or an engine without transactions, makes the wrap meaningless.
-        let tx_blocks_wrap = self
-            .tab
-            .read_with(cx, |t, cx| {
-                t.tx_open()
-                    || !t
-                        .conns
-                        .read(cx)
-                        .session
-                        .info()
-                        .capabilities
-                        .contains(saveslot_core::Capabilities::TRANSACTIONS)
-            })
-            .unwrap_or(true);
         let text = state.read(cx).text().clone();
-        let actions = self.offer(&text, range, tx_blocks_wrap);
+        let actions = self.offer(&text, range, cx);
         let items = actions
             .iter()
             .enumerate()
@@ -1185,6 +1196,24 @@ impl QueryTab {
     #[cfg(test)]
     pub fn analyse_for_test(&mut self, cx: &mut Context<Self>) {
         self.language_model_changed(cx);
+    }
+
+    /// The titles of the code actions offered at `offset`.
+    #[cfg(test)]
+    pub fn code_actions_for_test(
+        tab: &gpui_kit::Entity<Self>,
+        offset: usize,
+        cx: &gpui_kit::App,
+    ) -> Vec<String> {
+        let t = tab.read(cx);
+        let fixes = FixProvider {
+            shared: t.language.shared.clone(),
+            tab: tab.downgrade(),
+            offered: RefCell::default(),
+        };
+        let text = t.editor.read(cx).text().clone();
+        let offered = fixes.offer(&text, offset..offset, cx);
+        offered.into_iter().map(|a| a.title).collect()
     }
 
     #[cfg(test)]
