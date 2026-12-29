@@ -625,7 +625,7 @@ Stable only in v0.10. Later: Stable and Preview (nightly from `main`). Preview u
 
 ### 11.5 Documentation
 
-v0.10 keeps its pages on GitHub, with the migration guide. Later, a docs site (mdBook) with: getting started per engine, feature guides by area (matching §7), keyboard reference generated from the keymap, extractor template reference, security model, and a "coming from DataGrip/DBeaver/pgAdmin" migration guide.
+v0.10 keeps its pages on GitHub, with the migration guide. In v0.11, a website with a landing page and the docs in mdBook ([design](superpowers/specs/2026-12-28-website-design.md)). It starts with the user pages as they are; later it gains: getting started per engine, feature guides by area (matching §7), keyboard reference generated from the keymap, extractor template reference, security model, and a "coming from DataGrip/DBeaver/pgAdmin" migration guide.
 
 ## 12. Milestones
 

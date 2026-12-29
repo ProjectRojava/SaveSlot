@@ -36,7 +36,8 @@ From [phase 18](../v0.10/phase-18-release.md#moved-to-later), at the v0.10 freez
 
 - [ ] Signed and notarized macOS builds with a disk image; signed Windows builds with an installer. Needs accounts in the owner's name.
 - [ ] Automatic updates, after signing.
-- [ ] Homebrew, winget, Flathub, AUR, `.rpm`, AppImage; a preview channel; a documentation site.
+- [ ] Homebrew, winget, Flathub, AUR, `.rpm`, AppImage; a preview channel.
+- [ ] A website: a landing page with a table to try, the downloads, and the user docs built with mdBook ([design](../../superpowers/specs/2026-12-28-website-design.md), [build plan](../../superpowers/plans/2026-12-28-website.md)). It waits for nothing else here and can go live before v0.11.0.
 - [ ] Two identical builds in CI, and a list of parts (SBOM) for each release.
 - [ ] Audits with NVDA and Orca; performance numbers from Windows and Linux machines.
 - [ ] `aws-lc-rs` instead of `ring` as the crypto backend of `rustls`, which deprecated `ring` (ADR-005).
