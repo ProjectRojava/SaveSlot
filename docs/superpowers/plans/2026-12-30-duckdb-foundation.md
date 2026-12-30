@@ -248,7 +248,7 @@ The refusal reads: `<file> is open in another program (<program>, process <pid>)
 **Interfaces:**
 - Produces: `Engine::open(profile: &ConnectionProfile) -> Result<Engine, CoreError>`; `Engine::info(&self) -> &ServerInfo`; `Engine::interrupt_handle(&self) -> Arc<InterruptHandle>`; `Engine::ping(&self) -> Result<Duration, CoreError>`; `config::refused(sql: &str) -> Option<DbError>`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```rust
 #[test] fn duckdb_never_installs_or_loads_an_extension() {
@@ -268,18 +268,28 @@ The refusal reads: `<file> is open in another program (<program>, process <pid>)
 
 The first test runs in a child process with its own `HOME`. In CI on Linux it also runs under `unshare -rn`, which covers acceptance criterion 6 for this plan.
 
-- [ ] **Step 2: Run** `cargo test -p saveslot-duckdb --test extensions`. Expected: FAIL.
-- [ ] **Step 3: Implement the lock-down** when the registry creates the `Database`, in this order:
+- [x] **Step 2: Run** `cargo test -p saveslot-duckdb --test extensions`. Expected: FAIL.
+- [x] **Step 3: Implement the lock-down** when the registry creates the `Database`, in this order:
   1. Configuration: `autoinstall_known_extensions` and `autoload_known_extensions` off, `allow_community_extensions=false`, `allow_extension_repositories=forbidden`.
   2. `SET allowed_directories` to the root of every drive (`/` on Unix; on Windows this is untried, so the test must read a file on a drive there), then `SET enable_external_access=false`. DuckDB then reads local files, refuses URLs and `LOAD`, and cannot be told otherwise while it runs.
   3. `custom_extension_repository` and `autoinstall_extension_repository` set to a folder that does not exist, so `INSTALL` has nothing to fetch.
   4. `SET allowed_configs` to every name from `duckdb_settings()` except those containing `extension`, `external_access`, `allowed_` or `lock_configuration`. Build the list in Rust: the statement takes no subquery. Then `SET lock_configuration=true`.
 
   `refused` looks at the first words of the statement's tokens. It gives the clear message and covers DuckDB statements the settings only answer with a network or file error. The spike showed that the settings alone already refuse `INSTALL … FROM '<url>'`. `UPDATE EXTENSIONS` does nothing with none installed.
-- [ ] **Step 4: Implement sessions.** Each runs `SET errors_as_json=true` and `SET TimeZone='UTC'`, then `USE` with the quoted `profile.database` when it names an attached database, then the startup script. `ServerInfo.server_version` is DuckDB's version (`2.0.1`).
-- [ ] **Step 5: Implement read-only.** A file no other session has open is opened with `AccessMode::ReadOnly`. If it is already open for writing, the session runs each statement inside `BEGIN TRANSACTION READ ONLY` … `COMMIT`, turns a plain `BEGIN` into the read-only form, and refuses `BEGIN … READ WRITE`.
-- [ ] **Step 6: Run** `cargo test -p saveslot-duckdb`. Expected: PASS.
-- [ ] **Step 7: Commit** `feat(duckdb): open modes and no extension downloads`
+- [x] **Step 4: Implement sessions.** Each runs `SET errors_as_json=true` and `SET TimeZone='UTC'`, then `USE` with the quoted `profile.database` when it names an attached database, then the startup script. `ServerInfo.server_version` is DuckDB's version (`2.0.1`).
+- [x] **Step 5: Implement read-only.** A file no other session has open is opened with `AccessMode::ReadOnly`. If it is already open for writing, the session runs each statement inside `BEGIN TRANSACTION READ ONLY` … `COMMIT`, turns a plain `BEGIN` into the read-only form, and refuses `BEGIN … READ WRITE`.
+- [x] **Step 6: Run** `cargo test -p saveslot-duckdb`. Expected: PASS.
+- [x] **Step 7: Commit** `feat(duckdb): open modes and no extension downloads`
+
+Decided while building it:
+- Every read-only session wraps each statement, also on a file opened read-only: `ATTACH … (READ_ONLY false)` would otherwise give it a writable database. `IMPORT DATABASE` is refused, because its script can end the transaction.
+- One statement at a time, refused with `42601`, came from Task 5: without it `COMMIT; DELETE …` leaves the transaction. The division is DuckDB's tokenizer, ported to `core::duckdb::statements`, unicode spaces included.
+- From Task 5, only what Task 4 needs: `tx::status`, and `core::duckdb::db_error` with `25006`, `25P02`, `42501`, `42601` and `57014`. Task 5 adds the rest of the table and the position.
+- `Engine::run(sql)` runs one statement and drops what it returns. It is the startup script's step, and what `execute` builds on.
+- A raw `INSTALL` that DuckDB refuses still leaves an empty `~/.duckdb/extensions` folder. SaveSlot refuses it by name before that.
+- The owner chose to refuse statements that name an open database file (`guard.rs`, ADR-109 §3), knowing it is not airtight. **Task 5 has to put every path that runs a user's SQL through it, and check bound values too.**
+- Not done: the `unshare -rn` run in CI. It cannot be tried without a push, and Ubuntu runners may not allow it.
+
 
 ---
 

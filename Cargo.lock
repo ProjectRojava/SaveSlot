@@ -8612,6 +8612,8 @@ name = "saveslot-duckdb"
 version = "0.10.0"
 dependencies = [
  "duckdb",
+ "glob",
+ "proptest",
  "saveslot-core",
  "tempfile",
  "uuid",

@@ -13,8 +13,10 @@ DuckDB is embedded, like SQLite, so ADR-018 is the model. The spike found four p
 
 ### Threads and the file
 2. Each session is one OS thread that owns one connection (`saveslot-duckdb::Engine`) and serves the same commands as SQLite. Cancel is DuckDB's interrupt, reported as `57014`. A statement timeout uses the same interrupt, because DuckDB has no such setting.
-3. **One open database per file in the process**, kept in a registry; sessions are connections cloned from it. Opening a file a second time and closing it drops DuckDB's lock, and another program could then write to a file we have open. For the same reason SaveSlot never opens or reads that file itself while it is connected.
-4. Open modes: read and write (the file must exist), read only, create, in memory. An in-memory database lives until its last session closes. A read-only session on a file that is already open for writing here runs each statement in a `READ ONLY` transaction, which DuckDB enforces.
+3. **One open database per file in the process**, kept in a registry; sessions are connections cloned from it. Opening a file a second time and closing it drops DuckDB's lock, and another program could then write to a file we have open. For the same reason SaveSlot never opens or reads that file itself while it is connected, and **refuses a statement that names it** (`55006`): any quoted text that is the path of a database DuckDB has open in the process, attached ones included, however it is spelled or linked, or a pattern that takes such a file in. `ATTACH` is left to DuckDB, which opens no file twice. Only the statement's text is checked: a path put together while it runs, SQL inside `query('…')`, the scripts of `IMPORT DATABASE` and a link inside a folder a pattern matches all get past. A bare `*` or `**` is not matched against the working folder, being far more often a value.
+4. Open modes: read and write (the file must exist), read only, create, in memory. An in-memory database lives until its last session closes. **Every read-only session runs each statement in a `READ ONLY` transaction**, which DuckDB enforces for every database, also one the session attaches itself. It refuses `IMPORT DATABASE`, which runs a script that could end that transaction.
+
+   DuckDB runs every statement of a text it is given, so SaveSlot takes one at a time and divides the text by the rules of DuckDB's own tokenizer, ported to `saveslot_core::duckdb`. A test compares the two on generated texts; a new DuckDB version must pass it.
 5. A file held by another program is refused with that program's name. The message suggests read-only only when DuckDB says that would work: it does not when the other program writes.
 
 ### Extensions
@@ -44,6 +46,7 @@ DuckDB is embedded, like SQLite, so ADR-018 is the model. The spike found four p
 - Many DuckDB tables have no key, so people will meet read-only tables. The message says how to add one.
 - Changing a list value in a table that another table refers to fails with a false foreign key error. SaveSlot cannot avoid it; it shows the error, and the user docs explain it.
 - Remote files (`https://`, `s3://`) do not work.
+- **A statement can drop the lock.** Reading the database file as data (`read_csv`, `read_blob`, `read_json`, `read_parquet` on it) closes a second handle, so another program can then write to a file SaveSlot has open. Seen on macOS, also in a read-only session. `COPY … TO` the file is refused by DuckDB. See §3 for what SaveSlot refuses; what gets past it is still a risk.
 - A file from a newer DuckDB is refused. DuckDB gives its storage version, not its release, so the message says that a newer DuckDB wrote it, not which one.
 - The spike's folder rule was tried only on macOS. On Windows every drive has to be allowed; the extension and lock tests run on all three platforms and decide.
 - Still open: size and build time on Linux and Windows, CI time, and `cargo deny`. The first CI run with the dependency answers them. If CI becomes too slow, reconsider the prebuilt library for CI only.

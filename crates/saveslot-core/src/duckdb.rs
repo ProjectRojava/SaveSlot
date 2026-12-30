@@ -1,9 +1,13 @@
-//! DuckDB's SQL shape (ADR-109). Pure: the driver is `saveslot-duckdb`.
+//! What can be known about DuckDB without running it (ADR-109): its SQL shape, how a text divides
+//! into statements, and what its errors mean. Pure: the driver is `saveslot-duckdb`.
 
+use std::borrow::Cow;
+use std::ops::Range;
 use std::path::Path;
 
 use crate::dialect::Dialect;
 use crate::engine::EngineKind;
+use crate::error::DbError;
 use crate::page::Dir;
 
 /// What to say when another program holds `file`, from DuckDB's `message`: who it is, and that
@@ -34,6 +38,435 @@ pub fn lock_refusal(file: &Path, message: &str) -> Option<String> {
     };
     let file = file.display();
     Some(format!("{file} is open in another program{who}. {advice}"))
+}
+
+/// DuckDB's error as SaveSlot's, from the JSON it writes with `errors_as_json`, or from its plain
+/// text. `sql` is the statement and `prefix_bytes` what SaveSlot put before it: both are for the
+/// error's position, which is not read yet.
+pub fn db_error(message: &str, _sql: &str, _prefix_bytes: usize) -> DbError {
+    let json: Option<serde_json::Value> = serde_json::from_str(message).ok();
+    let field = |name: &str| json.as_ref()?.get(name)?.as_str();
+    let kind = field("exception_type");
+    let said = field("exception_message").unwrap_or(message);
+    let sqlstate = match kind.unwrap_or_default().to_ascii_lowercase().as_str() {
+        "interrupt" => "57014",
+        "permission" => "42501",
+        "parser" => "42601",
+        _ if said.contains("in read-only mode") => "25006",
+        "transactioncontext" if said.contains("transaction is aborted") => "25P02",
+        _ => "XX000",
+    };
+    DbError {
+        sqlstate: sqlstate.into(),
+        severity: "ERROR".into(),
+        message: said.into(),
+        detail: kind.map(|kind| format!("DuckDB {kind} error")),
+        hint: None,
+        position: None,
+        context: None,
+    }
+}
+
+/// One statement of a script, divided as DuckDB's own tokenizer divides it (ADR-109). The engine
+/// relies on this: DuckDB runs every statement of a text it is given, so text with two must never
+/// be taken for one.
+#[derive(Debug)]
+pub struct Statement {
+    /// Its bytes in the script, from its first token to its last.
+    pub range: Range<usize>,
+    /// Its first tokens: a bare word in upper case, `None` for anything else.
+    words: Vec<Option<String>>,
+    tokens: usize,
+    imports: bool,
+    /// Where its quoted tokens stand: strings and quoted names.
+    quotes: Vec<Range<usize>>,
+}
+
+/// What a statement does to the transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Control {
+    /// Starts one, saying nothing about writing, or `READ ONLY`.
+    Begin,
+    /// Starts one that says `READ WRITE`.
+    BeginWriting,
+    /// `COMMIT` or `ROLLBACK`, in any of their spellings.
+    End,
+}
+
+/// As many tokens as the longest form looked for has.
+const KEPT: usize = 6;
+
+impl Statement {
+    fn word(&self, at: usize) -> &str {
+        self.words
+            .get(at)
+            .and_then(Option::as_deref)
+            .unwrap_or_default()
+    }
+
+    /// Whether it asks DuckDB to fetch or load an extension, or to name a place to fetch from.
+    pub fn loads_code(&self) -> bool {
+        match (self.word(0), self.word(1)) {
+            ("INSTALL" | "LOAD", _) | ("FORCE", "INSTALL") | ("DROP", "EXTENSION") => true,
+            ("CREATE", "EXTENSION") => true,
+            ("CREATE", "OR") => self.word(3) == "EXTENSION",
+            // `UPDATE extensions SET …` is an update of a table.
+            ("UPDATE", "EXTENSIONS") => self.tokens == 2 || self.words.get(2) == Some(&None),
+            _ => false,
+        }
+    }
+
+    /// `Some` only for the exact forms of DuckDB's grammar.
+    pub fn control(&self) -> Option<Control> {
+        if self.tokens > self.words.len() {
+            return None;
+        }
+        let rest: Vec<&str> = (1..self.tokens).map(|at| self.word(at)).collect();
+        let rest = match rest.first() {
+            Some(&("WORK" | "TRANSACTION")) => &rest[1..],
+            _ => &rest[..],
+        };
+        match (self.word(0), rest) {
+            ("BEGIN" | "START", [] | ["READ", "ONLY"]) => Some(Control::Begin),
+            ("BEGIN" | "START", ["READ", "WRITE"]) => Some(Control::BeginWriting),
+            ("COMMIT" | "END" | "ROLLBACK" | "ABORT", []) => Some(Control::End),
+            _ => None,
+        }
+    }
+
+    /// Whether it is an `ATTACH`, which DuckDB itself keeps from opening a file twice.
+    pub fn attaches(&self) -> bool {
+        self.word(0) == "ATTACH"
+    }
+
+    /// What its strings and quoted names say, read from the `sql` it was found in. A file is named
+    /// in either.
+    pub fn quoted(&self, sql: &str) -> Vec<String> {
+        self.quotes
+            .iter()
+            .filter_map(|range| sql.get(range.clone()))
+            .map(unquoted)
+            .collect()
+    }
+
+    /// Whether DuckDB would run statements read from files: `IMPORT DATABASE`, also as a pragma. A
+    /// pragma whose name is quoted counts, since the name is not read here.
+    pub fn runs_a_script_from_disk(&self) -> bool {
+        self.imports || (self.word(0) == "PRAGMA" && self.words.get(1) == Some(&None))
+    }
+}
+
+/// The statements of `sql`. Empty ones are left out, as DuckDB leaves them out. Text DuckDB would
+/// refuse to parse is divided somehow: none of it runs.
+pub fn statements(sql: &str) -> Vec<Statement> {
+    let text = without_unicode_spaces(sql);
+    let b = text.as_ref();
+    let at = |i: usize| b.get(i).copied().unwrap_or(0);
+    let mut all = Vec::new();
+    let mut open: Option<Statement> = None;
+    let mut last_word_was_import = false;
+    let mut i = 0;
+    while i < b.len() {
+        let start = i;
+        let c = b[i];
+        let mut word = false;
+        let mut quote = false;
+        match c {
+            b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r' => {
+                i += 1;
+                continue;
+            }
+            b'-' if at(i + 1) == b'-' => {
+                while i < b.len() && !matches!(b[i], b'\n' | b'\r') {
+                    i += 1;
+                }
+                continue;
+            }
+            b'/' if at(i + 1) == b'*' => {
+                i = after_comment(b, i);
+                continue;
+            }
+            b';' => {
+                all.extend(open.take());
+                i += 1;
+                continue;
+            }
+            b'\'' => {
+                i = after_string(b, i + 1, false);
+                quote = true;
+            }
+            b'"' | b'`' => {
+                i = after_quoted(b, i + 1, c);
+                quote = true;
+            }
+            b'$' => {
+                i = after_dollar(b, i);
+                quote = i > start + 1;
+            }
+            b'0'..=b'9' => i = after_number(b, i),
+            b'.' if at(i + 1).is_ascii_digit() => i = after_number(b, i),
+            b'N' | b'n' | b'X' | b'x' | b'E' | b'e' | b'B' | b'b' if at(i + 1) == b'\'' => {
+                i = after_string(b, i + 2, matches!(c, b'E' | b'e'));
+                quote = true;
+            }
+            c if starts_or_carries_a_word(c) => {
+                i += 1;
+                while i < b.len() && (b[i] == b'$' || starts_or_carries_a_word(b[i])) {
+                    i += 1;
+                }
+                word = true;
+            }
+            _ => i += 1,
+        }
+        let end = i.min(b.len());
+        let word = word.then(|| String::from_utf8_lossy(&b[start..end]).to_ascii_uppercase());
+        let statement = open.get_or_insert_with(|| {
+            last_word_was_import = false;
+            Statement {
+                range: start..end,
+                words: Vec::new(),
+                tokens: 0,
+                imports: false,
+                quotes: Vec::new(),
+            }
+        });
+        statement.range.end = end;
+        statement.tokens += 1;
+        if quote {
+            statement.quotes.push(start..end);
+        }
+        statement.imports |= match word.as_deref() {
+            Some("IMPORT_DATABASE") => true,
+            Some("DATABASE") => last_word_was_import,
+            _ => false,
+        };
+        last_word_was_import = word.as_deref() == Some("IMPORT");
+        if statement.words.len() < KEPT {
+            statement.words.push(word);
+        }
+    }
+    all.extend(open);
+    all
+}
+
+/// The text of a quoted token, its quotes and escapes taken off.
+fn unquoted(token: &str) -> String {
+    let inside = |open: usize, close: usize| {
+        token
+            .get(open..token.len().saturating_sub(close))
+            .unwrap_or_default()
+    };
+    match token.as_bytes() {
+        [quote @ (b'\'' | b'"' | b'`'), ..] => {
+            let quote = char::from(*quote);
+            inside(1, 1).replace(&format!("{quote}{quote}"), &quote.to_string())
+        }
+        [b'E' | b'e', b'\'', ..] => {
+            let mut said = String::new();
+            let mut rest = inside(2, 1).chars().peekable();
+            while let Some(c) = rest.next() {
+                match c {
+                    // Enough for a path: a backslash stands for what follows it.
+                    '\\' => said.extend(rest.next()),
+                    '\'' => {
+                        rest.next_if_eq(&'\'');
+                        said.push('\'');
+                    }
+                    other => said.push(other),
+                }
+            }
+            said
+        }
+        [b'$', ..] => {
+            let mark = token.get(1..).and_then(|rest| rest.find('$')).unwrap_or(0) + 2;
+            inside(mark, mark).to_owned()
+        }
+        _ => inside(2, 1).replace("''", "'"),
+    }
+}
+
+/// DuckDB's `CharacterIsKeyword`: not space, punctuation, an operator or a quote.
+fn starts_or_carries_a_word(c: u8) -> bool {
+    !matches!(c, b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r')
+        && !b"(){}[],:?$#+-*/%^<>=~!@&|';\".".contains(&c)
+}
+
+/// Past a `/* … */` comment, which may hold further ones.
+fn after_comment(b: &[u8], mut i: usize) -> usize {
+    let mut depth = 0usize;
+    while i < b.len() {
+        match (b[i], b.get(i + 1)) {
+            (b'/', Some(b'*')) => {
+                depth += 1;
+                i += 2;
+            }
+            (b'*', Some(b'/')) => {
+                depth -= 1;
+                i += 2;
+                if depth == 0 {
+                    return i;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    i
+}
+
+/// Past a string whose text starts at `i`.
+fn after_string(b: &[u8], mut i: usize, backslashes: bool) -> usize {
+    while i < b.len() {
+        match b[i] {
+            b'\\' if backslashes => i += 2,
+            b'\'' if b.get(i + 1) == Some(&b'\'') => i += 2,
+            b'\'' => return i + 1,
+            _ => i += 1,
+        }
+    }
+    b.len()
+}
+
+/// Past a quoted name whose text starts at `i`.
+fn after_quoted(b: &[u8], mut i: usize, quote: u8) -> usize {
+    while i < b.len() {
+        if b[i] != quote {
+            i += 1;
+        } else if b.get(i + 1) == Some(&quote) {
+            i += 2;
+        } else {
+            return i + 1;
+        }
+    }
+    b.len()
+}
+
+/// Past what a `$` starts: a `$tag$ … $tag$` string, or else the `$` alone (`$1`, `$name`).
+fn after_dollar(b: &[u8], i: usize) -> usize {
+    if b.get(i + 1).is_some_and(u8::is_ascii_digit) {
+        return i + 1;
+    }
+    let tag = b[i + 1..]
+        .iter()
+        .take_while(|c| c.is_ascii_alphanumeric() || **c == b'_' || **c >= 0x80)
+        .count();
+    let close = i + 1 + tag;
+    if b.get(close) != Some(&b'$') {
+        return i + 1;
+    }
+    let marker = &b[i..=close];
+    b[close + 1..]
+        .windows(marker.len())
+        .position(|w| w == marker)
+        .map_or(b.len(), |found| close + 1 + found + marker.len())
+}
+
+/// Past a number. It gives back a trailing `e`, sign or `_`, which then starts what follows.
+fn after_number(b: &[u8], start: usize) -> usize {
+    let scientific = |c: u8| matches!(c, b'e' | b'E');
+    let mut i = start + 1;
+    while i < b.len() {
+        let (c, previous) = (b[i], b[i - 1]);
+        let carries_on = c.is_ascii_digit()
+            || c == b'.'
+            || (c == b'_'
+                && previous.is_ascii_digit()
+                && b.get(i + 1).is_some_and(u8::is_ascii_digit))
+            || (scientific(c)
+                && !scientific(previous)
+                && (b[start].is_ascii_digit() || previous.is_ascii_digit()))
+            || (matches!(c, b'+' | b'-') && scientific(previous));
+        if !carries_on {
+            while !(b[i - 1].is_ascii_digit() || b[i - 1] == b'.') {
+                i -= 1;
+            }
+            break;
+        }
+        i += 1;
+    }
+    i
+}
+
+/// DuckDB turns these into plain spaces before it reads a statement, outside what it takes for a
+/// quoted part by rules of its own (`Parser::StripUnicodeSpaces`, ported as it is). Each byte
+/// becomes a space, so that positions stay the same.
+fn without_unicode_spaces(sql: &str) -> Cow<'_, [u8]> {
+    let q = sql.as_bytes();
+    if sql.is_ascii() {
+        return Cow::Borrowed(q);
+    }
+    let n = q.len();
+    let tag_start = |c: u8| c.is_ascii_alphabetic() || c == b'_' || c >= 0x80;
+    let mut spaces: Vec<Range<usize>> = Vec::new();
+    let mut i = 0;
+    'regular: while i + 2 < n {
+        let width = match (q[i], q[i + 1], q[i + 2]) {
+            (0xC2, 0xA0, _) => 2,
+            (0xE2, 0x80, 0x80..=0x8B | 0xAF) => 3,
+            (0xE2, 0x81, 0x9F | 0xA0) => 3,
+            (0xE3, 0x80, 0x80) | (0xEF, 0xBB, 0xBF) => 3,
+            _ => 0,
+        };
+        if width > 0 {
+            spaces.push(i..i + width);
+        } else if q[i] == b'"' || q[i] == b'\'' {
+            let quote = q[i];
+            i += 1;
+            while i + 1 < n {
+                if q[i] == quote {
+                    if q[i + 1] == quote {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    continue 'regular;
+                }
+                i += 1;
+            }
+            break;
+        } else if q[i] == b'$' && (q[i + 1] == b'$' || tag_start(q[i + 1])) {
+            i += 1;
+            let start = i;
+            while i + 2 < n && q[i] != b'$' {
+                if !(tag_start(q[i]) || q[i].is_ascii_digit()) {
+                    continue 'regular;
+                }
+                i += 1;
+            }
+            if i + 2 >= n {
+                break;
+            }
+            let tag = &q[start..i];
+            while i + 2 < n {
+                if q[i] == b'$'
+                    && n - (i + 1) > tag.len()
+                    && q[i + tag.len() + 1] == b'$'
+                    && q[i + 1..i + 1 + tag.len()] == *tag
+                {
+                    i += tag.len() + 1;
+                    continue 'regular;
+                }
+                i += 1;
+            }
+            break;
+        } else if q[i] == b'-' && q[i + 1] == b'-' {
+            while i < n {
+                if q[i] == b'\n' || q[i] == b'\r' {
+                    continue 'regular;
+                }
+                i += 1;
+            }
+            break;
+        }
+        i += 1;
+    }
+    if spaces.is_empty() {
+        return Cow::Borrowed(q);
+    }
+    let mut out = q.to_vec();
+    for space in spaces {
+        out[space].fill(b' ');
+    }
+    Cow::Owned(out)
 }
 
 #[derive(Debug)]
@@ -504,5 +937,180 @@ mod tests {
             assert_eq!(p.file_path(), Some(Path::new("/b")));
         }
         assert_eq!(ConnectionProfile::new("server").file_path(), None);
+    }
+}
+
+#[cfg(test)]
+mod statement_tests {
+    use super::{Control, statements};
+
+    fn texts(sql: &str) -> Vec<&str> {
+        statements(sql)
+            .iter()
+            .map(|s| &sql[s.range.clone()])
+            .collect()
+    }
+
+    #[test]
+    fn a_script_is_divided_as_duckdb_divides_it() {
+        for (sql, expected) in [
+            ("", vec![]),
+            (" ;; -- nothing\n /* ; */ ;", vec![]),
+            ("SELECT 1", vec!["SELECT 1"]),
+            ("SELECT 1; -- done", vec!["SELECT 1"]),
+            (";SELECT 1;;SELECT 2;", vec!["SELECT 1", "SELECT 2"]),
+            (
+                "SELECT 'a;b', \"c;d\", `e;f`",
+                vec!["SELECT 'a;b', \"c;d\", `e;f`"],
+            ),
+            ("SELECT '''; ' ; x", vec!["SELECT '''; '", "x"]),
+            // Only an E string has backslash escapes.
+            (r"SELECT E'\'; '", vec![r"SELECT E'\'; '"]),
+            (r"SELECT '\'; x", vec![r"SELECT '\'", "x"]),
+            // A number gives the `e` back, which then starts an E string.
+            (r"SELECT 1e'\'; '", vec![r"SELECT 1e'\'; '"]),
+            (r"SELECT 1E5'\'; x", vec![r"SELECT 1E5'\'", "x"]),
+            // Block comments nest.
+            ("SELECT 1 /* /* ; */ ; */ ; x", vec!["SELECT 1", "x"]),
+            (
+                "SELECT $$;$$, $t$;'$t$; x",
+                vec!["SELECT $$;$$, $t$;'$t$", "x"],
+            ),
+            // `$` carries on a word, not a number.
+            ("SELECT a$$; x", vec!["SELECT a$$", "x"]),
+            ("SELECT 1$$;$$", vec!["SELECT 1$$;$$"]),
+            ("SELECT $1; x", vec!["SELECT $1", "x"]),
+            ("SELECT 1 --;\n; x", vec!["SELECT 1", "x"]),
+            ("SELECT 1 --;\r; x", vec!["SELECT 1", "x"]),
+            // A no-break space is a space to DuckDB, so this `E` stands alone.
+            ("SELECT\u{a0}E'\\'; '", vec!["SELECT\u{a0}E'\\'; '"]),
+        ] {
+            assert_eq!(texts(sql), expected, "{sql:?}");
+        }
+    }
+
+    fn one(sql: &str) -> super::Statement {
+        let mut all = statements(sql);
+        assert_eq!(all.len(), 1, "{sql:?}");
+        all.remove(0)
+    }
+
+    #[test]
+    fn statements_that_load_code_are_known_by_their_words() {
+        for sql in [
+            "INSTALL httpfs",
+            "force install httpfs",
+            "/* x */ Load 'a.duckdb_extension'",
+            "UPDATE EXTENSIONS",
+            "update extensions (httpfs, json)",
+            "CREATE EXTENSION REPOSITORY r 'https://example.invalid'",
+            "CREATE OR REPLACE EXTENSION REPOSITORY r",
+            "DROP EXTENSION REPOSITORY r",
+        ] {
+            assert!(one(sql).loads_code(), "{sql}");
+        }
+        for sql in [
+            "UPDATE extensions SET a = 1",
+            "CREATE TABLE extension (a int)",
+            "SELECT 'INSTALL httpfs'",
+            "DROP TABLE load",
+            "\"load\"",
+        ] {
+            assert!(!one(sql).loads_code(), "{sql}");
+        }
+    }
+
+    #[test]
+    fn transaction_statements_are_known_in_each_form_duckdb_has() {
+        for (sql, expected) in [
+            ("BEGIN", Some(Control::Begin)),
+            ("start transaction", Some(Control::Begin)),
+            ("BEGIN WORK READ ONLY", Some(Control::Begin)),
+            ("BEGIN READ WRITE", Some(Control::BeginWriting)),
+            ("START TRANSACTION READ WRITE", Some(Control::BeginWriting)),
+            ("COMMIT", Some(Control::End)),
+            ("end transaction", Some(Control::End)),
+            ("ROLLBACK WORK", Some(Control::End)),
+            ("abort", Some(Control::End)),
+            ("BEGIN SELECT", None),
+            ("COMMIT PREPARED 'x'", None),
+            ("BEGIN READ ONLY extra", None),
+            ("SELECT 1", None),
+        ] {
+            assert_eq!(one(sql).control(), expected, "{sql}");
+        }
+    }
+
+    #[test]
+    fn what_stands_in_quotes_is_read_as_duckdb_reads_it() {
+        let sql = "SELECT 'a''b', E'c\\'d\\/e', \"f\"\"g\", `h`, $$i'j$$, $t$k$t$, N'l', x, 1, $1 -- 'no'";
+        assert_eq!(
+            one(sql).quoted(sql),
+            ["a'b", "c'd/e", "f\"g", "h", "i'j", "k", "l"]
+        );
+        assert!(one("ATTACH 'x'").attaches());
+        assert!(!one("PREPARE p AS ATTACH 'x'").attaches());
+    }
+
+    #[test]
+    fn imports_are_known_as_scripts_of_their_own() {
+        for sql in [
+            "IMPORT DATABASE 'dir'",
+            "PRAGMA import_database('dir')",
+            "PRAGMA \"import_database\"('dir')",
+            "PREPARE p AS PRAGMA import_database('dir')",
+        ] {
+            assert!(one(sql).runs_a_script_from_disk(), "{sql}");
+        }
+        for sql in ["PRAGMA version", "EXPORT DATABASE 'dir'", "SELECT 'IMPORT'"] {
+            assert!(!one(sql).runs_a_script_from_disk(), "{sql}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod error_tests {
+    use super::db_error;
+
+    #[test]
+    fn duckdbs_errors_get_a_sqlstate_and_their_own_type() {
+        for (kind, said, sqlstate) in [
+            (
+                "TransactionContext",
+                "Cannot write to database \\\"a\\\" - transaction is launched in read-only mode",
+                "25006",
+            ),
+            (
+                "Invalid Input",
+                "Cannot execute statement of type \\\"CREATE\\\" on database \\\"a\\\" which is attached in read-only mode!",
+                "25006",
+            ),
+            (
+                "TransactionContext",
+                "Current transaction is aborted (please ROLLBACK)",
+                "25P02",
+            ),
+            ("INTERRUPT", "Interrupted!", "57014"),
+            ("Permission", "Cannot access file", "42501"),
+            ("Parser", "syntax error at or near \\\"SELEC\\\"", "42601"),
+            ("Catalog", "Table with name nope does not exist!", "XX000"),
+        ] {
+            let json = format!(r#"{{"exception_type":"{kind}","exception_message":"{said}"}}"#);
+            let error = db_error(&json, "SELECT 1", 0);
+            assert_eq!(error.sqlstate, sqlstate, "{json}");
+            assert_eq!(error.message, said.replace("\\\"", "\""));
+            assert_eq!(
+                error.detail.as_deref(),
+                Some(&*format!("DuckDB {kind} error"))
+            );
+        }
+    }
+
+    #[test]
+    fn text_that_is_not_json_is_the_message() {
+        let error = db_error("Catalog Error: no such thing", "SELECT 1", 0);
+        assert_eq!(error.message, "Catalog Error: no such thing");
+        assert_eq!(error.sqlstate, "XX000");
+        assert_eq!(error.detail, None);
     }
 }

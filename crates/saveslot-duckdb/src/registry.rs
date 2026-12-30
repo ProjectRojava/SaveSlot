@@ -18,7 +18,7 @@ use saveslot_core::{
 };
 use uuid::Uuid;
 
-use crate::config::config;
+use crate::config::{config, lock_down};
 
 /// Held while a database is opened or closed, so that no session can open a second one in between.
 static OPEN: Mutex<Option<HashMap<Key, Database>>> = Mutex::new(None);
@@ -85,6 +85,29 @@ fn open_databases() -> MutexGuard<'static, Option<HashMap<Key, Database>>> {
     // A panic elsewhere leaves the map as it was: it is only changed by whole insertions, removals
     // and counts.
     OPEN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Every database file DuckDB holds open in this process: each database, and whatever is attached
+/// to it. `session` also knows of an attachment that its transaction has not committed.
+pub(crate) fn open_files(session: &Connection) -> Vec<PathBuf> {
+    let attached = |conn: &Connection| -> Vec<String> {
+        conn.prepare("SELECT path FROM duckdb_databases() WHERE path IS NOT NULL")
+            .and_then(|mut paths| paths.query_map([], |row| row.get(0))?.collect())
+            .unwrap_or_default()
+    };
+    let mut paths = attached(session);
+    let guard = open_databases();
+    for database in guard.iter().flat_map(HashMap::values) {
+        paths.extend(attached(&database.root));
+    }
+    drop(guard);
+    let mut files: Vec<PathBuf> = paths
+        .iter()
+        .filter_map(|path| std::fs::canonicalize(path).ok())
+        .collect();
+    files.sort();
+    files.dedup();
+    files
 }
 
 /// A session on the profile's database, which is opened unless another session has it open.
@@ -219,6 +242,8 @@ fn create(shown: &Path, path: Option<&Path>, read_only: bool) -> Result<Connecti
             Some(path) => Connection::open_with_flags(path, config),
             None => Connection::open_in_memory_with_flags(config),
         })
+        // No session gets a database that could still load code.
+        .and_then(|conn| lock_down(&conn).map(|()| conn))
         .map_err(|e| {
             let said = e.to_string();
             refused(lock_refusal(shown, &said).unwrap_or_else(|| {
