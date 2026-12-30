@@ -58,7 +58,7 @@ pub struct GeneratedScript {
 /// Whether `engine`'s scripts have a schema of this name already on an empty database.
 fn built_in(engine: EngineKind, schema: &str) -> bool {
     match engine {
-        EngineKind::Sqlite => schema == "main",
+        EngineKind::Sqlite | EngineKind::DuckDb => schema == "main",
         _ => schema == "public",
     }
 }

@@ -1724,7 +1724,7 @@ fn render_row(
     // Dump and restore: the server's client tools, or a SQLite file's backup (Phase 13g).
     let client_tools = caps.contains(Capabilities::PG_CLIENT_TOOLS)
         || caps.contains(Capabilities::MYSQL_CLIENT_TOOLS);
-    let dumpable = client_tools || caps.contains(Capabilities::LOCAL_FILE);
+    let dumpable = client_tools || caps.contains(Capabilities::FILE_BACKUP);
     let menu_kind = match &row.kind {
         NodeKind::Database => MenuKind::Database,
         NodeKind::Schema { .. } => MenuKind::Schema,

@@ -320,7 +320,7 @@ impl CopyDialog {
     fn target_profile(&self, cx: &gpui_kit::App) -> Option<ConnectionProfile> {
         let mut p = self.targets.get(self.target_ix)?.clone();
         let db = self.target_db.read(cx).value().trim().to_owned();
-        if !db.is_empty() && p.sqlite.is_none() {
+        if !db.is_empty() && p.engine.is_networked() {
             p.database = db;
         }
         let st = cx.global::<AppState>();
@@ -737,11 +737,11 @@ impl Render for CopyDialog {
             }),
         );
         body = body.child(row("To connection").child(targets));
-        let is_sqlite_target = self
+        let is_file_target = self
             .targets
             .get(self.target_ix)
-            .is_some_and(|p| p.sqlite.is_some());
-        if !is_sqlite_target {
+            .is_some_and(|p| !p.engine.is_networked());
+        if !is_file_target {
             body = body
                 .child(row("Database").child(div().w(px(240.)).child(Input::new(&self.target_db))));
         }

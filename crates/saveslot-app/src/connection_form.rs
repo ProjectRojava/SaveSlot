@@ -38,8 +38,8 @@ use saveslot_core::{
 use crate::engine_icon::EngineIcon;
 use crate::form_model::{
     AUTH_SOURCES, DdlForm, ENV_CHOICES, FormLayout, FormValues, MY_CNF_SOURCE, OPEN_MODES, ROUTES,
-    auth_source_name, open_mode_from_name, open_mode_name, port_after_engine_change, route_name,
-    schema_after_dialect_change,
+    auth_source_name, ddl_dialects, open_mode_from_name, open_mode_name, port_after_engine_change,
+    route_name, schema_after_dialect_change,
 };
 use crate::i18n::t;
 use crate::theme::env_color;
@@ -432,8 +432,9 @@ impl ConnectionForm {
         });
         let dialect = EngineKind::Postgres;
         let dialect_select = cx.new(|cx| {
-            let names: Vec<&'static str> = EngineKind::ALL.map(EngineKind::display_name).to_vec();
-            let ix = EngineKind::ALL.iter().position(|e| *e == dialect);
+            let dialects: Vec<EngineKind> = ddl_dialects().collect();
+            let names: Vec<_> = dialects.iter().map(|e| e.display_name()).collect();
+            let ix = dialects.iter().position(|e| *e == dialect);
             SelectState::new(names, ix.map(IndexPath::new), window, cx)
         });
         let tls_names: Vec<&'static str> = layout.tls_modes.iter().map(|m| m.as_str()).collect();

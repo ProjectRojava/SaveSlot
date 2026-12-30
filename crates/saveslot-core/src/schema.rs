@@ -144,6 +144,7 @@ pub fn is_system_database(engine: EngineKind, name: &str) -> bool {
     match engine {
         EngineKind::Cockroach => matches!(name, "system" | "defaultdb" | "postgres"),
         EngineKind::Sqlite => false,
+        EngineKind::DuckDb => matches!(name, "system" | "temp"),
         _ => name.starts_with("template"),
     }
 }

@@ -131,7 +131,9 @@ fn sets_password(script: &str, engine: EngineKind) -> bool {
             saveslot_sql::Dialect::MySql(saveslot_sql::MySqlSyntax::default())
         }
         EngineKind::Sqlite => saveslot_sql::Dialect::Sqlite,
-        EngineKind::Postgres | EngineKind::Cockroach => saveslot_sql::Dialect::Postgres,
+        EngineKind::Postgres | EngineKind::Cockroach | EngineKind::DuckDb => {
+            saveslot_sql::Dialect::Postgres
+        }
     };
     let text = |t: &Token| script.get(t.range.clone()).unwrap_or_default();
     let tokens: Vec<Token> = tokenize_dialect(script, dialect, None)

@@ -5,7 +5,8 @@
 //! travel as text (ADR-003) and are cast to the column's type in SQL; the comparison is on the real
 //! column, so ordering and collation are the server's. NULL placement follows each engine's default
 //! ([`Dialect::nulls_first_when_ascending`]) instead of adding `NULLS FIRST/LAST`, which would stop
-//! a plain index from serving the `ORDER BY`.
+//! a plain index from serving the `ORDER BY`. DuckDB's default is not the same from both ends, so
+//! there the clause is written ([`Dialect::order_nulls`]).
 
 use crate::dialect::{Affinity, Dialect};
 use crate::engine::EngineKind;
@@ -136,10 +137,11 @@ pub fn build_keyset_query(
         .iter()
         .map(|k| {
             Ok(format!(
-                "{}.{} {}",
+                "{}.{} {}{}",
                 dialect.row_alias(),
                 dialect.quote_ident(&k.name)?,
-                if dir(k) == Dir::Asc { "ASC" } else { "DESC" }
+                if dir(k) == Dir::Asc { "ASC" } else { "DESC" },
+                dialect.order_nulls(dir(k)),
             ))
         })
         .collect();
@@ -311,6 +313,45 @@ mod tests {
         assert!(key_order(dialect_for(EngineKind::Postgres), &[], &bytea).is_some());
         let unknown_sort = [("gone".to_owned(), Dir::Asc)];
         assert!(key_order(dialect_for(EngineKind::Postgres), &unknown_sort, &orders()).is_none());
+    }
+
+    #[test]
+    fn duckdb_pages_state_where_nulls_go_in_both_directions() {
+        let d = dialect_for(EngineKind::DuckDb);
+        let keys = key_order(d, &[("customer".into(), Dir::Desc)], &orders()).unwrap();
+        let sql = |seek: Seek| {
+            let r = req(&["id"], None);
+            build_keyset_query(d, &r, &keys, &seek, &orders())
+                .unwrap()
+                .sql
+        };
+        let forwards = sql(Seek::After(vec![None, v("7")]));
+        assert!(
+            forwards.contains(
+                "ORDER BY \"_t\".\"customer\" DESC NULLS FIRST, \"_t\".\"id\" ASC NULLS LAST"
+            ),
+            "{forwards}"
+        );
+        // After a NULL that sorts first come the other values.
+        assert!(
+            forwards.contains("\"_t\".\"customer\" IS NOT NULL"),
+            "{forwards}"
+        );
+        let backwards = sql(Seek::End);
+        assert!(
+            backwards.contains(
+                "ORDER BY \"_t\".\"customer\" ASC NULLS LAST, \"_t\".\"id\" DESC NULLS FIRST"
+            ),
+            "{backwards}"
+        );
+        let page = PageRequest {
+            order: vec![("customer".into(), Dir::Desc)],
+            ..req(&["id"], None)
+        };
+        let page = crate::page::build_page_query(d, &page, &orders())
+            .unwrap()
+            .sql;
+        assert!(page.contains("\"customer\" DESC NULLS FIRST\n"), "{page}");
     }
 
     #[test]

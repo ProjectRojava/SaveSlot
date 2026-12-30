@@ -175,6 +175,12 @@ pub fn sql_literal(d: &dyn Dialect, class: TypeClass, value: Option<&str>) -> St
                 _ => d.literal(v),
             }
         }
+        TypeClass::Bytea if d.engine() == crate::EngineKind::DuckDb => {
+            match v.strip_prefix("\\x") {
+                Some(hex) => format!("unhex({})", d.literal(hex)),
+                None => d.literal(v),
+            }
+        }
         _ => d.literal(v),
     }
 }

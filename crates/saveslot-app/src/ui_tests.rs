@@ -1802,7 +1802,9 @@ fn every_engine_has_its_own_icon_in_both_styles() {
     use gpui_kit::AssetSource as _;
 
     let mut drawings = std::collections::BTreeSet::new();
-    for engine in saveslot_core::EngineKind::ALL {
+    // DuckDB's is drawn with its connection form.
+    let drawn = |e: &saveslot_core::EngineKind| *e != saveslot_core::EngineKind::DuckDb;
+    for engine in saveslot_core::EngineKind::ALL.into_iter().filter(drawn) {
         assert!(layers(engine).next().is_some(), "{engine:?} has no icon");
         for layer in layers(engine) {
             let line = layer.path();

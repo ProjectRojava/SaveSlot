@@ -323,11 +323,11 @@ fn comparable(col: &ColumnDef, original: &Option<String>) -> bool {
     !((t == "bytea" || t == "blob") && original.as_ref().is_some_and(|v| v.len() > MAX_COMPARE_HEX))
 }
 
-fn writable(col: &ColumnDef) -> Result<(), PlanError> {
+fn writable(col: &ColumnDef, dialect: &dyn crate::Dialect) -> Result<(), PlanError> {
     let why = match col.generated {
         Generated::Stored(_) | Generated::Virtual(_) => Some("it is a generated column"),
         Generated::IdentityAlways => Some("it is GENERATED ALWAYS AS IDENTITY"),
-        _ => None,
+        _ => dialect.read_only_type(&col.type_name),
     };
     match why {
         Some(why) => Err(PlanError::ColumnNotWritable {
@@ -467,7 +467,7 @@ pub fn plan(
         let mut sets = Vec::new();
         for (c, input) in &u.set {
             let def = col(c)?;
-            writable(def)?;
+            writable(def, dialect)?;
             sets.push(match input {
                 CellInput::Value(v) => {
                     format!("{} = {}", q(c), b.typed(Some(v.clone()), &def.type_name))
@@ -525,11 +525,11 @@ pub fn plan(
             match input {
                 CellInput::Default => continue,
                 CellInput::Value(v) => {
-                    writable(def)?;
+                    writable(def, dialect)?;
                     vals.push(b.typed(Some(v.clone()), &def.type_name));
                 }
                 CellInput::Null => {
-                    writable(def)?;
+                    writable(def, dialect)?;
                     vals.push("NULL".to_owned());
                 }
             }
@@ -963,6 +963,74 @@ mod tests {
         );
         assert_eq!(st.returning, ["id", "name", "qty"]);
         assert!(st.fetch_after.is_none());
+    }
+
+    #[test]
+    fn duckdb_edits_count_rows_without_returning_and_bind_text() {
+        let mut cs = ChangeSet::new();
+        cs.set_cell(
+            &key(&["7"]),
+            "name",
+            Some("abc".into()),
+            CellInput::Value("x".into()),
+        )
+        .unwrap();
+        let p = plan_for(crate::EngineKind::DuckDb, &items(), &cs);
+        assert!(
+            !p.statements[0].sql.contains("RETURNING"),
+            "{}",
+            p.statements[0].sql
+        );
+        assert!(
+            p.statements[0].sql.contains("$1::VARCHAR::"),
+            "{}",
+            p.statements[0].sql
+        );
+        assert_eq!(p.statements[0].expect_rows, 1);
+
+        let mut cs = ChangeSet::new();
+        let n = cs.add_row();
+        cs.set_new_cell(n, "name", Some(CellInput::Value("z".into())))
+            .unwrap();
+        let p = plan_for(crate::EngineKind::DuckDb, &items(), &cs);
+        assert!(
+            p.statements[0].sql.contains(" RETURNING \"id\"::VARCHAR"),
+            "{}",
+            p.statements[0].sql
+        );
+    }
+
+    #[test]
+    fn a_duckdb_union_column_is_refused_and_the_others_can_be_edited() {
+        let mut d = items();
+        d.columns
+            .push(col("choice", "UNION(n INTEGER, s VARCHAR)", true));
+        let options = PlanOptions {
+            read_only: false,
+            engine: crate::EngineKind::DuckDb,
+        };
+        let set = |column: &str| {
+            let mut cs = ChangeSet::new();
+            cs.set_cell(&key(&["7"]), column, None, CellInput::Value("1".into()))
+                .unwrap();
+            plan(&d, &cs, options)
+        };
+        assert_eq!(
+            set("choice"),
+            Err(PlanError::ColumnNotWritable {
+                column: "choice".into(),
+                why: "DuckDB's text for it does not keep each value's type",
+            })
+        );
+        assert!(set("name").is_ok());
+        let mut cs = ChangeSet::new();
+        let n = cs.add_row();
+        cs.set_new_cell(n, "choice", Some(CellInput::Value("1".into())))
+            .unwrap();
+        assert!(matches!(
+            plan(&d, &cs, options),
+            Err(PlanError::ColumnNotWritable { .. })
+        ));
     }
 
     #[test]

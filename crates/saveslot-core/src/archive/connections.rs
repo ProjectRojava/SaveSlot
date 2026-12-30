@@ -288,7 +288,7 @@ fn what_stays(have: &ConnectionProfile, theirs: &ConnectionProfile) -> Vec<Strin
         "The application name stays as it is here.",
     );
     note(
-        have.sqlite != theirs.sqlite || have.ddl != theirs.ddl,
+        have.sqlite != theirs.sqlite || have.duckdb != theirs.duckdb || have.ddl != theirs.ddl,
         "How it is opened stays as it is here.",
     );
     stays

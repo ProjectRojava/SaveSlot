@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use saveslot_core::{
     AuthMethod, AuthSource, Capabilities, ConnectionProfile, CoreError, DEFAULT_CRDB_PORT,
-    DEFAULT_MYSQL_PORT, DEFAULT_PG_PORT, DdlSettings, EngineKind, EnvTag, SqliteOpenMode,
-    SqliteSettings, TlsMode, dialect_for, is_local_host, is_socket_path,
+    DEFAULT_MYSQL_PORT, DEFAULT_PG_PORT, DdlSettings, DuckDbOpenMode, DuckDbSettings, EngineKind,
+    EnvTag, SqliteOpenMode, SqliteSettings, TlsMode, dialect_for, is_local_host, is_socket_path,
 };
 
 /// How a SQLite file is opened, in the order the form lists them.
@@ -202,8 +202,15 @@ fn default_port(engine: EngineKind) -> Option<u16> {
     match engine {
         EngineKind::Postgres => Some(DEFAULT_PG_PORT),
         EngineKind::MySql | EngineKind::MariaDb => Some(DEFAULT_MYSQL_PORT),
-        EngineKind::Cockroach | EngineKind::Sqlite => None,
+        EngineKind::Cockroach | EngineKind::Sqlite | EngineKind::DuckDb => None,
     }
+}
+
+/// The engines a folder of DDL files can be written for. SaveSlot does not write DuckDB's DDL yet.
+pub(crate) fn ddl_dialects() -> impl Iterator<Item = EngineKind> {
+    EngineKind::ALL
+        .into_iter()
+        .filter(|e| *e != EngineKind::DuckDb)
 }
 
 /// The port to show after the engine choice changes: a port that is still the old engine's default
@@ -362,12 +369,11 @@ impl FormValues {
             engine: match p.engine {
                 EngineKind::Postgres | EngineKind::Cockroach => EngineKind::Postgres,
                 EngineKind::MySql | EngineKind::MariaDb => EngineKind::MySql,
-                EngineKind::Sqlite => EngineKind::Sqlite,
+                engine @ (EngineKind::Sqlite | EngineKind::DuckDb) => engine,
             },
             file_path: p
-                .sqlite
-                .as_ref()
-                .map(|s| s.path.to_string_lossy().into_owned())
+                .file_path()
+                .map(|path| path.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             open_mode: p.sqlite.as_ref().map(|s| s.open_mode).unwrap_or_default(),
             socket: if is_socket_path(&p.host) {
@@ -564,6 +570,7 @@ impl FormValues {
             p.expected_flavor = Some(saveslot_core::ServerFlavor::Cockroach);
         }
         p.sqlite = None;
+        p.duckdb = None;
         p.ddl = None;
         p.validate()?;
         Ok(p)
@@ -623,16 +630,11 @@ impl FormValues {
         Ok(p)
     }
 
-    /// A SQLite profile: the file, open mode and the fields that still apply (name, folder,
-    /// colour, read-only, startup script). Server, TLS, route and password fields are ignored.
+    /// A SQLite or DuckDB profile: the file, open mode and the fields that still apply (name,
+    /// folder, colour, read-only, startup script). Server, TLS, route and password fields are
+    /// ignored.
     fn to_file_profile(&self, base: &ConnectionProfile) -> Result<ConnectionProfile, CoreError> {
         let path = PathBuf::from(self.file_path.trim());
-        let mut settings = base
-            .sqlite
-            .clone()
-            .unwrap_or_else(|| SqliteSettings::new(PathBuf::new()));
-        settings.path = path.clone();
-        settings.open_mode = self.open_mode;
         let mut p = base.clone();
         p.name = match self.name.trim() {
             // An unnamed file connection is named after the file.
@@ -645,11 +647,25 @@ impl FormValues {
         p.folder =
             saveslot_core::folders::normalize_path(&self.folder).map_err(CoreError::Invalid)?;
         p.engine = self.engine;
-        p.sqlite = Some(settings);
+        if self.engine == EngineKind::DuckDb {
+            p.sqlite = None;
+            // The form has no open modes of DuckDB's yet: the profile keeps its own.
+            let settings = p.duckdb.get_or_insert_with(|| DuckDbSettings::new(""));
+            if settings.open_mode != DuckDbOpenMode::Memory {
+                settings.path = path;
+            }
+            p.database = settings.database_name();
+            p.read_only = self.read_only || settings.open_mode == DuckDbOpenMode::ReadOnly;
+        } else {
+            p.duckdb = None;
+            let settings = p.sqlite.get_or_insert_with(|| SqliteSettings::new(""));
+            settings.path = path;
+            settings.open_mode = self.open_mode;
+            p.database = "main".into();
+            p.read_only = self.read_only || self.open_mode == SqliteOpenMode::ReadOnly;
+        }
         p.ddl = None;
-        p.database = "main".into();
         p.auth = AuthMethod::None;
-        p.read_only = self.read_only || self.open_mode == SqliteOpenMode::ReadOnly;
         p.color = self.color;
         p.transport = saveslot_core::Transport::Direct;
         p.proxy_password = None;
@@ -1310,6 +1326,25 @@ mod tests {
         let why = typed_folder("~/saveslot-no-such-folder").unwrap_err();
         let there = home.join("saveslot-no-such-folder");
         assert!(why.contains(&there.display().to_string()), "{why}");
+    }
+
+    #[test]
+    fn editing_a_duckdb_connection_keeps_how_it_is_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sales.duckdb");
+        std::fs::write(&file, "").unwrap();
+        let mut settings = DuckDbSettings::new(&file);
+        settings.open_mode = DuckDbOpenMode::ReadOnly;
+        for settings in [settings, DuckDbSettings::in_memory()] {
+            let p = ConnectionProfile::duckdb("Sales", settings);
+            let mut form = FormValues::from_profile(&p);
+            assert_eq!(form.to_profile(&p).unwrap(), p);
+            // Another engine takes nothing of it along.
+            form.engine = EngineKind::Sqlite;
+            form.file_path = file.to_string_lossy().into_owned();
+            let lite = form.to_profile(&p).unwrap();
+            assert!(lite.duckdb.is_none() && lite.sqlite.is_some());
+        }
     }
 
     #[test]

@@ -33,7 +33,7 @@ pub fn load_path(caps: Capabilities, columns: usize) -> LoadPath {
         LoadPath::Copy
     } else if caps.contains(Capabilities::LOCAL_INFILE) {
         LoadPath::LocalInfile
-    } else if caps.contains(Capabilities::LOCAL_FILE) {
+    } else if caps.contains(Capabilities::ROW_ERRORS_KEEP_TRANSACTION) {
         LoadPath::PreparedInsert
     } else {
         LoadPath::MultiRowInsert {
@@ -714,6 +714,11 @@ mod tests {
         let lite = EngineKind::Sqlite.capabilities();
         assert_eq!(load_path(pg, 3), LoadPath::Copy);
         assert_eq!(load_path(lite, 3), LoadPath::PreparedInsert);
+        // A refused row aborts DuckDB's transaction, so rows cannot be tried one by one.
+        assert_ne!(
+            load_path(EngineKind::DuckDb.capabilities(), 3),
+            LoadPath::PreparedInsert
+        );
         assert_eq!(
             load_path(crdb, 3),
             LoadPath::MultiRowInsert {

@@ -584,6 +584,13 @@ impl SessionHandle {
         if matches!(profile.engine, EngineKind::MySql | EngineKind::MariaDb) {
             return Self::connect_mysql(rt, profile, password).await;
         }
+        // Not left to the PostgreSQL connect below: the profile's host is only a default.
+        if profile.engine == EngineKind::DuckDb {
+            return Err(CoreError::Connect {
+                kind: ConnectErrorKind::Other,
+                details: "This build of SaveSlot has no DuckDB support.".into(),
+            });
+        }
         let profile = profile.clone();
         let (tx_res, rx_res) = oneshot::channel();
         // The connect needs the tokio reactor, so it runs on the driver runtime; the caller only
@@ -1786,6 +1793,19 @@ pub(crate) fn to_core(e: &tokio_postgres::Error) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Its host and port are defaults that were never meant.
+    #[test]
+    fn a_duckdb_profile_is_refused_and_not_taken_for_postgresql() {
+        let rt = DriverRuntime::new(1).unwrap();
+        let settings = saveslot_core::DuckDbSettings::in_memory();
+        let p = ConnectionProfile::duckdb("d", settings);
+        let refused = rt.handle().block_on(SessionHandle::connect(&rt, &p, None));
+        let Err(CoreError::Connect { details, .. }) = refused else {
+            panic!("connected, or another error");
+        };
+        assert_eq!(details, "This build of SaveSlot has no DuckDB support.");
+    }
 
     #[test]
     fn version_parsing() {

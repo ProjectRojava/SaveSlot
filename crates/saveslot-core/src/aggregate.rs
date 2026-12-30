@@ -226,7 +226,8 @@ fn exact_avg(engine: EngineKind, d: &[Decimal]) -> Stat {
     let text = match engine {
         EngineKind::Postgres => pg_avg(sum, n),
         EngineKind::Cockroach => crdb_avg(sum, n),
-        EngineKind::Sqlite => {
+        // DuckDB's `avg` of decimals is a double too.
+        EngineKind::Sqlite | EngineKind::DuckDb => {
             let f = f64::try_from(sum).unwrap_or(f64::NAN) / n as f64;
             return Stat::Approximate(float_text(engine, f));
         }

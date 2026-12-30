@@ -29,8 +29,9 @@ pub struct TargetType {
 /// The target type for a column of type `source` (as the source engine spells it, with or
 /// without modifiers: `character varying(20)`, `DECIMAL(10,2)`, `_int4`, `TEXT[]`).
 pub fn map_type(from: EngineKind, to: EngineKind, source: &str) -> TargetType {
-    // SQLite keeps whatever was declared, so a declared type always fits SQLite itself.
-    if from == EngineKind::Sqlite && to == EngineKind::Sqlite {
+    // SQLite keeps whatever was declared, so a declared type always fits SQLite itself, and
+    // DuckDB's own types fit DuckDB.
+    if from == to && matches!(to, EngineKind::Sqlite | EngineKind::DuckDb) {
         return TargetType {
             name: source.trim().to_owned(),
             fidelity: Fidelity::Exact,
@@ -49,6 +50,8 @@ pub fn map_type(from: EngineKind, to: EngineKind, source: &str) -> TargetType {
         parse(from, source)
     };
     let (name, exact) = render(to, &canon);
+    // Read and written as PostgreSQL's until DuckDB has its own table here, so never promised.
+    let exact = exact && from != EngineKind::DuckDb && to != EngineKind::DuckDb;
     TargetType {
         name,
         fidelity: if exact {
@@ -414,7 +417,7 @@ fn render(to: EngineKind, c: &Canon) -> (String, bool) {
             Canon::Geometry => approx("blob"),
             _ => approx("text"),
         },
-        EngineKind::Postgres | EngineKind::Cockroach => {
+        EngineKind::Postgres | EngineKind::Cockroach | EngineKind::DuckDb => {
             let crdb = to == EngineKind::Cockroach;
             match c {
                 Canon::Bool => exact(if crdb { "bool" } else { "boolean" }),

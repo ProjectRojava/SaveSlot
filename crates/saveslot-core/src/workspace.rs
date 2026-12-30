@@ -152,7 +152,7 @@ pub fn secret_key(workspace: Uuid, p: &ConnectionProfile) -> Uuid {
         p.tls.mode,
         p.tls.ca_path,
         p.options.get("options"),
-        p.sqlite.as_ref().map(|s| &s.path),
+        p.file_path(),
     );
     // Added only when there is one: the keys of other data sources must not change.
     if let Some(ddl) = &p.ddl {

@@ -482,3 +482,21 @@ fn cockroachdb_never_changes_the_type_of_a_primary_key_column() {
     assert!(error.to_string().contains("primary key"), "{error}");
     run(EngineKind::Postgres, &old, &new, DdlOptions::default()).expect("PostgreSQL does");
 }
+
+#[test]
+fn duckdb_ddl_is_refused_rather_than_written_as_postgresql() {
+    let model = DatabaseModel {
+        name: "sales".into(),
+        schemas: Vec::new(),
+        shared: Vec::new(),
+    };
+    let side = Side {
+        model: &model,
+        engine: EngineKind::DuckDb,
+    };
+    let refused = super::script(&[], side, side, &DdlOptions::default()).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "sales: writing its structure as SQL is not available for DuckDB yet"
+    );
+}

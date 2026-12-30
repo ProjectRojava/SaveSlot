@@ -119,15 +119,15 @@ fn datagrip(path: &Path, name: &str, text: &str, home: &Path) -> Result<Vec<Foun
 /// relative to a folder only the other tool knows.
 fn missing_file(p: &ConnectionProfile) -> Option<PathBuf> {
     [
-        p.sqlite.as_ref().map(|s| &s.path),
-        p.tls.ca_path.as_ref(),
-        p.tls.client_cert.as_ref(),
-        p.tls.client_key.as_ref(),
+        p.file_path(),
+        p.tls.ca_path.as_deref(),
+        p.tls.client_cert.as_deref(),
+        p.tls.client_key.as_deref(),
     ]
     .into_iter()
     .flatten()
     .find(|path| !path.is_absolute() || !(is_network_path(path) || path.is_file()))
-    .cloned()
+    .map(Path::to_owned)
 }
 
 #[cfg(test)]

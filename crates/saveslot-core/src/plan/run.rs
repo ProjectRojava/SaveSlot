@@ -143,6 +143,11 @@ pub fn explain_request(
             "Transaction control and session settings have no plan.".into(),
         ));
     }
+    if engine == EngineKind::DuckDb {
+        return Err(ExplainRefusal(
+            "Explain is not available for DuckDB yet.".into(),
+        ));
+    }
     let sqlite = engine == EngineKind::Sqlite;
     if sqlite {
         return Ok(ExplainPlan {

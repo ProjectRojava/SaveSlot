@@ -61,7 +61,8 @@ pub fn sql_dialect_for(
             no_backslash_escapes: server.is_some_and(crate::MySqlServerInfo::no_backslash_escapes),
             version: version.unwrap_or(0),
         }),
-        _ => SqlDialect::Postgres,
+        // DuckDB's grammar is close to PostgreSQL's; it gets its own dialect later in Phase 19.
+        EngineKind::Postgres | EngineKind::DuckDb => SqlDialect::Postgres,
     }
 }
 

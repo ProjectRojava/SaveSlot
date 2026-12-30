@@ -15,15 +15,18 @@ pub enum EngineKind {
     /// Served by `saveslot-mysql` (ADR-082).
     MySql,
     MariaDb,
+    /// Embedded, like SQLite (ADR-109).
+    DuckDb,
 }
 
 impl EngineKind {
-    pub const ALL: [EngineKind; 5] = [
+    pub const ALL: [EngineKind; 6] = [
         EngineKind::Postgres,
         EngineKind::Cockroach,
         EngineKind::Sqlite,
         EngineKind::MySql,
         EngineKind::MariaDb,
+        EngineKind::DuckDb,
     ];
 
     /// MySQL and MariaDB: one driver and one SQL dialect family.
@@ -39,6 +42,7 @@ impl EngineKind {
             EngineKind::Sqlite => "SQLite",
             EngineKind::MySql => "MySQL",
             EngineKind::MariaDb => "MariaDB",
+            EngineKind::DuckDb => "DuckDB",
         }
     }
 
@@ -154,6 +158,8 @@ impl EngineKind {
                     | C::STATEMENT_TIMEOUT
                     | C::RETURNING
                     | C::LOCAL_FILE
+                    | C::FILE_BACKUP
+                    | C::ROW_ERRORS_KEEP_TRANSACTION
                     | C::TRANSACTIONAL_DDL
                     | C::TABLE_REBUILD
                     | C::TRIGGERS
@@ -165,6 +171,20 @@ impl EngineKind {
             // added by the subphase that builds the feature, so nothing is offered that is missing.
             EngineKind::MySql => mysql_family,
             EngineKind::MariaDb => mysql_family | C::RETURNING,
+            // No savepoints: any error aborts the transaction (ADR-109).
+            EngineKind::DuckDb => {
+                C::LOCAL_FILE
+                    | C::TRANSACTIONS
+                    | C::MULTIPLE_DATABASES
+                    | C::SCHEMAS
+                    | C::SERVER_CANCEL
+                    | C::STATEMENT_TIMEOUT
+                    | C::COMMENTS
+                    | C::RETURNING
+                    | C::UPDATE_DEFAULT
+                    | C::TRANSACTIONAL_DDL
+                    | C::RUNS_STATEMENTS
+            }
         }
     }
 }
@@ -187,9 +207,9 @@ impl EngineKind {
     }
 }
 
-/// What an engine supports. A small bit set (no dependency for a dozen flags).
+/// What an engine supports. A small bit set (no dependency for a few dozen flags).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct Capabilities(u64);
+pub struct Capabilities(u128);
 
 impl Capabilities {
     pub const NONE: Self = Self(0);
@@ -322,6 +342,12 @@ impl Capabilities {
     /// Statements, edits, loads and schema changes can be run. Every engine has it; a folder of
     /// DDL files does not.
     pub const RUNS_STATEMENTS: Self = Self(1 << 62);
+    /// The whole database file can be backed up to another file and restored from it (SQLite's
+    /// backup API).
+    pub const FILE_BACKUP: Self = Self(1 << 63);
+    /// A row the engine refuses leaves the open transaction usable, so rows can be loaded one by
+    /// one without savepoints (SQLite).
+    pub const ROW_ERRORS_KEEP_TRANSACTION: Self = Self(1 << 64);
 
     /// What a folder of DDL files read in `dialect` offers: its structure and nothing more.
     pub const fn ddl_folder(dialect: EngineKind) -> Self {
@@ -331,7 +357,8 @@ impl Capabilities {
             | EngineKind::Cockroach
             | EngineKind::Sqlite
             | EngineKind::MySql
-            | EngineKind::MariaDb => Self::SCHEMAS,
+            | EngineKind::MariaDb
+            | EngineKind::DuckDb => Self::SCHEMAS,
         }
     }
 

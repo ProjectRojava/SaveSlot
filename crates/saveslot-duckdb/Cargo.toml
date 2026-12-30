@@ -1,0 +1,18 @@
+[package]
+name = "saveslot-duckdb"
+description = "DuckDB engine for SaveSlot: one open database per file, shared by its sessions (ADR-109)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+saveslot-core.workspace = true
+duckdb.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

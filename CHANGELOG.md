@@ -38,6 +38,10 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - Results of checking 0.10.0 in a real window, with what was not run (`docs/testing/results-0.10.0.md`).
 - v0.11 plan: added loading more rows of a result, and corrected the criteria for opening newer files and for upgrading from 0.10.
 - v0.11 plan: signed builds for macOS, Windows and Linux, and the macOS disk image (phase 21a).
+- v0.11 plan: the first of five build plans for DuckDB (phase 19), with what a trial of DuckDB 2.0.1 showed.
+- Spikes S27 and S28 try DuckDB 2.0.1 as an engine, and ADR-109 sets out how SaveSlot uses it.
+- DuckDB is a known engine: its profile, capabilities and SQL. Nothing connects to it yet, and `connections.toml` only takes its newer format (3) once it holds a DuckDB profile.
+- New crate `saveslot-duckdb` (`duckdb` 1.20001.0, built from source): one open database per file, shared by its sessions. Nothing uses it yet. The `.deb` now asks for `libstdc++6` and `libgcc-s1`.
 
 ## [0.10.0] - 2026-12-29
 

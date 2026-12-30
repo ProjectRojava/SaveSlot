@@ -4,19 +4,33 @@
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use saveslot_core::{ConnectionProfile, FolderMeta, SavedProfile, complete_saved_profile};
+use saveslot_core::{
+    ConnectionProfile, EngineKind, FolderMeta, SavedProfile, complete_saved_profile,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::fsutil::atomic_write;
 use crate::newer::Format;
 use crate::{Store, StoreError};
 
-pub const CONNECTIONS_VERSION: u32 = 2;
+/// The newest format this version reads.
+pub const CONNECTIONS_VERSION: u32 = 3;
 pub(crate) const FORMAT: Format = Format {
     file: "connections.toml",
     version: CONNECTIONS_VERSION,
-    needs: "0.10.0",
+    needs: "0.11.0",
 };
+
+/// The format to write `profiles` in, and the first release that reads it. Only an engine that
+/// 0.10 does not know needs the newer one: 0.10 would take such a file for a damaged one and set
+/// it aside, and it can still read every other.
+fn format_for(profiles: &[ConnectionProfile]) -> (u32, &'static str) {
+    if profiles.iter().any(|p| p.engine == EngineKind::DuckDb) {
+        (FORMAT.version, FORMAT.needs)
+    } else {
+        (2, "0.10.0")
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 struct ConnectionsFile<P = ConnectionProfile> {
@@ -61,9 +75,10 @@ pub(crate) fn text(
     profiles: &[ConnectionProfile],
     folders: &[FolderMeta],
 ) -> Result<String, StoreError> {
+    let (version, needs) = format_for(profiles);
     let file = ConnectionsFile {
-        version: FORMAT.version,
-        needs: FORMAT.needs,
+        version,
+        needs,
         connections: profiles.iter().map(SavedProfile).collect(),
         folders: folders.to_vec(),
     };
@@ -158,7 +173,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use saveslot_core::{DdlSettings, EngineKind, EnvTag, SqliteSettings, TlsMode};
+    use saveslot_core::{DdlSettings, DuckDbSettings, EnvTag, SqliteSettings, TlsMode};
 
     fn store() -> (tempfile::TempDir, Store) {
         let d = tempfile::tempdir().unwrap();
@@ -360,6 +375,50 @@ mod tests {
         .unwrap();
         let notice = s.load_connections().notice.unwrap();
         assert!(notice.contains("missing field `host`"), "{notice}");
+    }
+
+    #[test]
+    fn only_a_file_with_a_duckdb_profile_needs_the_newer_release() {
+        let (_d, s) = store();
+        let sqlite = ConnectionProfile::sqlite("f", SqliteSettings::new("/data/app.db"));
+        let duck = ConnectionProfile::duckdb("d", DuckDbSettings::new("/data/a.duckdb"));
+        let head = |s: &Store| written(s).lines().take(2).collect::<Vec<_>>().join("\n");
+        s.save_connections(std::slice::from_ref(&sqlite), &[])
+            .unwrap();
+        assert_eq!(head(&s), "version = 2\nneeds = \"0.10.0\"");
+
+        let both = [sqlite.clone(), duck];
+        s.save_connections(&both, &[]).unwrap();
+        assert_eq!(head(&s), "version = 3\nneeds = \"0.11.0\"");
+        assert_eq!(s.load_connections().profiles, both);
+
+        // A DDL folder written for DuckDB names the engine too.
+        let folder = ConnectionProfile::ddl_folder(
+            "x",
+            EngineKind::DuckDb,
+            DdlSettings {
+                path: "/ddl".into(),
+                schema: None,
+                read_first: vec![],
+            },
+        );
+        s.save_connections(&[folder], &[]).unwrap();
+        assert_eq!(head(&s), "version = 3\nneeds = \"0.11.0\"");
+
+        // Without it, an older SaveSlot reads the file again.
+        s.save_connections(&[sqlite], &[]).unwrap();
+        assert_eq!(head(&s), "version = 2\nneeds = \"0.10.0\"");
+    }
+
+    #[test]
+    fn a_file_of_a_later_format_is_left_alone() {
+        let (_d, s) = store();
+        fs::create_dir_all(&s.config_dir).unwrap();
+        let text = "version = 4\nneeds = \"0.12.0\"\n";
+        fs::write(s.connections_path(), text).unwrap();
+        assert!(s.load_connections().notice.unwrap().contains("0.12.0"));
+        assert!(s.save_connections(&[], &[]).is_err());
+        assert_eq!(written(&s), text);
     }
 
     #[test]

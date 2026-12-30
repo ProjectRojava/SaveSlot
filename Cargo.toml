@@ -74,6 +74,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
+# DuckDB (ADR-109): built from the source in the crate, pinned exactly (DuckDB 2.0.1). No
+# default features; only what is built in can ever be used, since no extension is downloaded.
+duckdb = { version = "=1.20001.0", default-features = false, features = ["bundled", "json", "parquet", "bundled-icu"] }
 thiserror = "2"
 tokio = { version = "1", default-features = false }
 tokio-postgres = "0.7"
@@ -100,6 +103,10 @@ debug = "line-tables-only"
 # SaveSlot's own crates stay unoptimised, so incremental builds stay fast.
 [profile.dev.package."*"]
 opt-level = 2
+
+# libduckdb-sys turns on DuckDB's own slow checks when the profile has debug info.
+[profile.dev.package.libduckdb-sys]
+debug = false
 
 # Local fork of the pinned gpui-component with no Linux shadow margin (ADR-013). Drop this once
 # upstream makes the margin configurable.

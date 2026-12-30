@@ -117,12 +117,12 @@ fn sections(p: &ConnectionProfile, last_used: Age) -> Vec<Section> {
                 ),
             ],
         });
-    } else if let Some(s) = p.sqlite.as_ref().filter(|_| !p.engine.is_networked()) {
+    } else if let Some(path) = p.file_path().filter(|_| !p.engine.is_networked()) {
         out.push(Section {
             title: t!("connections-section-file"),
             fields: vec![Field::new(
                 t!("connections-field-file"),
-                s.path.display().to_string(),
+                path.display().to_string(),
                 true,
             )],
         });

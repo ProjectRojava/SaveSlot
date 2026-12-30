@@ -558,16 +558,15 @@ impl ConnectionManager {
                 self.selected = Some(0);
             }
         }
-        if let Some(s) = self
+        if let Some(path) = self
             .selected_profile()
             .filter(|p| {
                 p.engine
                     .capabilities()
                     .contains(saveslot_core::Capabilities::LOCAL_FILE)
             })
-            .and_then(|p| p.sqlite.as_ref())
+            .and_then(|p| p.file_path().map(std::path::Path::to_owned))
         {
-            let path = s.path.clone();
             let st = cx.global_mut::<AppState>();
             st.settings.state.remember_file(&path);
             st.flush();

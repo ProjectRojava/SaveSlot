@@ -81,6 +81,14 @@ impl TypeCategory {
                 .as_deref()
                 .map_or(TypeCategory::Scalar(Scalar::Other), mysql_category);
         }
+        // Text is all that is told apart yet; every other type keeps DuckDB's text.
+        if dialect.engine() == EngineKind::DuckDb {
+            let varchar = |t: &str| t.eq_ignore_ascii_case("varchar");
+            return TypeCategory::Scalar(match column.type_name.as_deref() {
+                Some(t) if varchar(t) => Scalar::Text,
+                _ => Scalar::Other,
+            });
+        }
         of_oid(column.type_oid)
             .or_else(|| column.type_name.as_deref().and_then(of_name))
             .unwrap_or(TypeCategory::Scalar(Scalar::Other))

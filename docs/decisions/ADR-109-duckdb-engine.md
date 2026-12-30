@@ -1,0 +1,49 @@
+# ADR-109: DuckDB engine: threads, file lock, extensions, values and identity
+
+- **Status:** Accepted (v0.11, Phase 19). Builds on ADR-017 and ADR-018. Evidence: [spikes S27 and S28](spikes.md), [all results](../../spikes/duckdb/RESULTS.md).
+
+## Context
+
+DuckDB is embedded, like SQLite, so ADR-018 is the model. The spike found four places where copying it would lose data, let another program into an open file, or download code. Measured with `duckdb` 1.20001.0 (DuckDB 2.0.1) on macOS arm64 only.
+
+## Decision
+
+### Build
+1. DuckDB is compiled from the source in the crate (`bundled`, `json`, `parquet`, `bundled-icu`, no default features), pinned exactly, behind a `duckdb` feature that is on by default. It adds about 50 MB to the program (17 MB compressed) and about 2.5 minutes to a clean release build on an M5.
+
+### Threads and the file
+2. Each session is one OS thread that owns one connection (`saveslot-duckdb::Engine`) and serves the same commands as SQLite. Cancel is DuckDB's interrupt, reported as `57014`. A statement timeout uses the same interrupt, because DuckDB has no such setting.
+3. **One open database per file in the process**, kept in a registry; sessions are connections cloned from it. Opening a file a second time and closing it drops DuckDB's lock, and another program could then write to a file we have open. For the same reason SaveSlot never opens or reads that file itself while it is connected.
+4. Open modes: read and write (the file must exist), read only, create, in memory. An in-memory database lives until its last session closes. A read-only session on a file that is already open for writing here runs each statement in a `READ ONLY` transaction, which DuckDB enforces.
+5. A file held by another program is refused with that program's name. The message suggests read-only only when DuckDB says that would work: it does not when the other program writes.
+
+### Extensions
+6. **DuckDB never downloads or loads code.** Turning off automatic install is not enough. When a database is created SaveSlot also turns off external access with local folders allowed, points the extension repositories at a folder that does not exist, and locks these settings; other settings stay changeable. Only what is built in is available: JSON, Parquet, ICU. `INSTALL` and `LOAD` are also refused by name, for a clear message.
+
+### Values
+7. Values travel as text (ADR-003), and **DuckDB makes the text**: a query is wrapped so that every column is cast to `VARCHAR`. `BLOB` is `\x` hex, as on the other engines. Statements that cannot be wrapped (`EXPLAIN`, `CALL`) show simple values, and refuse nested ones before they run.
+8. **Columns whose type contains `UNION` or `VARIANT` are read-only**, with the reason shown. Their text does not say which type a value has, so writing it back would change it.
+
+### Transactions and edits
+9. The transaction state comes from `txid_current()`, because the driver's `is_autocommit()` is always true.
+10. After an error, `COMMIT` reports success and saves nothing. SaveSlot runs `ROLLBACK` instead and reports that.
+11. Edits run in one transaction and compare values as everywhere else. Changed rows are counted by the driver, never with `RETURNING`, which fails falsely on a table that a foreign key points to.
+12. A write conflict is `40001`: roll back and run the whole plan again, a bounded number of times. A duplicate key found at `COMMIT` is `23505` and is not retried. DuckDB runs in this process, so a refused `COMMIT` is a failure, never an ambiguous commit.
+13. **Row identity is the primary key, or a unique constraint on `NOT NULL` columns. Any other table is read-only**, with the reason shown.
+14. DuckDB's error types map to SQLSTATEs as in ADR-018, with DuckDB's type in the detail.
+
+## Rejected
+
+- **A prebuilt `libduckdb`** (the crate's default): it is downloaded while building, and it is one more file to ship and sign. It would build faster; that was not measured.
+- **`rowid` as identity:** it changes when a list value is updated and when the file is reopened, so an edit could reach another row. Comparing every column as well would help, but it needs a proof that ids are not reused.
+- **Making the text in Rust:** it would have to copy DuckDB's quoting of nested values exactly.
+- **Retrying nothing,** as for SQLite: conflicts are ordinary with two sessions, and the rollback was shown to be clean.
+
+## Consequences
+
+- Many DuckDB tables have no key, so people will meet read-only tables. The message says how to add one.
+- Changing a list value in a table that another table refers to fails with a false foreign key error. SaveSlot cannot avoid it; it shows the error, and the user docs explain it.
+- Remote files (`https://`, `s3://`) do not work.
+- A file from a newer DuckDB is refused. DuckDB gives its storage version, not its release, so the message says that a newer DuckDB wrote it, not which one.
+- The spike's folder rule was tried only on macOS. On Windows every drive has to be allowed; the extension and lock tests run on all three platforms and decide.
+- Still open: size and build time on Linux and Windows, CI time, and `cargo deny`. The first CI run with the dependency answers them. If CI becomes too slow, reconsider the prebuilt library for CI only.

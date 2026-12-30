@@ -552,7 +552,7 @@ impl TableDraft {
         let typeless = self
             .engine
             .capabilities()
-            .contains(Capabilities::LOCAL_FILE);
+            .contains(Capabilities::TABLE_REBUILD);
         let mut seen = BTreeSet::new();
         for c in &self.columns {
             let name = c.column.name.trim();

@@ -336,7 +336,7 @@ fn phase17_schema(engine: EngineKind) -> (&'static str, Vec<String>, Vec<String>
             let create = format!("CREATE DATABASE {PHASE17}");
             (PHASE17, vec![drop.clone(), create], vec![drop])
         }
-        EngineKind::Postgres | EngineKind::Cockroach => {
+        EngineKind::Postgres | EngineKind::Cockroach | EngineKind::DuckDb => {
             let drop = format!("DROP SCHEMA IF EXISTS {PHASE17} CASCADE");
             let create = format!("CREATE SCHEMA {PHASE17}");
             (PHASE17, vec![drop.clone(), create], vec![drop])

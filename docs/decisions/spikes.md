@@ -393,3 +393,29 @@ docker exec dev-postgres-1 sh -c 'apt-get update && apt-get install -y postgresq
 then add `plugin_debugger` to `shared_preload_libraries`, restart, and `CREATE EXTENSION pldbgapi`. Check the installed version first: **1.11 or newer** is required. Versions before it let any authenticated role attach to another role's debug session and run SQL as that role, superuser included ([CVE-2026-145349](https://www.enterprisedb.com/docs/security/advisories/cve2026145349/), published 2026-12-08); after upgrading, restart and `ALTER EXTENSION pldbgapi UPDATE` in each database. Which version the package above installs today was not checked; [Debian lists 1.10](https://packages.debian.org/sid/postgresql-18-pldebugger) in search results.
 
 Managed services, from web search only and not verified against each provider's current list: Alibaba Cloud documents the extension for [ApsaraDB RDS](https://alibabacloud.com/help/en/rds/apsaradb-rds-for-postgresql/use-the-pldebugger-extension-to-debug-stored-procedures); older community answers say [Azure](https://learn.microsoft.com/en-us/answers/questions/970966/pldbgapi-query) and [Cloud SQL](https://groups.google.com/g/google-cloud-sql-discuss/c/4rtC913aEBI) do not offer it; nothing was found for Amazon RDS.
+
+## S27 The `duckdb` crate (Phase 19, go; Linux and Windows not measured)
+
+Harness and all results: [`spikes/duckdb`](../../spikes/duckdb/RESULTS.md) (`duckdb` 1.20001.0, DuckDB 2.0.1, macOS arm64, Apple M5).
+
+| Question | Result |
+|---|---|
+| Build | 2 min 33 s clean (22 minutes of processor time), 1.3 s after a change in our code |
+| Size | 49.9 MB stripped, 17.4 MB compressed |
+| Interrupt, streaming, Arrow, text for every column | All work; 20 M rows streamed in 42 MB of memory |
+
+Not measured: build time and size on Linux and Windows, CI time, a prebuilt `libduckdb`, `cargo deny`.
+
+Decision: **go**, behind a default-on feature, under the rules in [ADR-109](ADR-109-duckdb-engine.md). Measure the other two platforms in the first CI run that has the dependency.
+
+## S28 DuckDB values and identity (Phase 19, go with rules)
+
+Same harness.
+
+- **Text is lossless** for 30 scalar types, `BLOB` as hex, and `LIST`, `ARRAY`, `STRUCT` and `MAP` (10,000 generated values each). It is **not** for `UNION` and `VARIANT`: a value comes back with another type. Those columns are read-only.
+- **`rowid` is not an identity**: it changes on a list update and when the file is reopened.
+- **No false duplicate-key error** was found for updates of indexed columns in a transaction. There are false **foreign key** errors: for `UPDATE … RETURNING`, and for updating a list, in a table that another table refers to.
+- A **write conflict** rolls back cleanly, so it may be retried.
+- `COMMIT` after an error reports success and saves nothing.
+- Opening a file twice in one process, or reading it, **drops DuckDB's lock** on it.
+- Turning off automatic extension install does **not** stop `INSTALL`; the lock-down in ADR-109 does.
