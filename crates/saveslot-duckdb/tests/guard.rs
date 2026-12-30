@@ -33,10 +33,19 @@ struct Fixture {
     engine: Engine,
 }
 
+/// The path as a person would write it: a canonical path on Windows starts `\\?\`.
+fn written(path: &Path) -> String {
+    let shown = path.display().to_string();
+    match shown.strip_prefix(r"\\?\") {
+        Some(plain) => plain.to_owned(),
+        None => shown,
+    }
+}
+
 /// A database with a table, open, and a CSV file beside it.
 fn fixture() -> Fixture {
     let dir = tempfile::tempdir_in(".").unwrap();
-    let real = dir.path().canonicalize().unwrap();
+    let real = PathBuf::from(written(&dir.path().canonicalize().unwrap()));
     let file = real.join("phase19.duckdb");
     std::fs::write(real.join("phase19.csv"), "i\n1\n").unwrap();
     let mut engine = Engine::open(&profile(&file, DuckDbOpenMode::Create)).unwrap();
@@ -66,6 +75,13 @@ fn a_statement_that_would_read_the_open_file_is_refused_and_the_lock_holds() {
     let file = f.file.clone();
     let (at, dir, name) = (file.display().to_string(), &f.folder, &f.name);
     let csv = format!("{dir}/phase19.csv");
+    // Inside `E'…'` a backslash escapes, and a `file:` address starts its path with a slash.
+    let slashed = at.replace('\\', "/");
+    let addressed = if cfg!(windows) {
+        format!("/{slashed}")
+    } else {
+        at.clone()
+    };
     assert!(locked(&file));
     for sql in [
         format!("SELECT * FROM read_csv('{at}', ignore_errors=true)"),
@@ -77,14 +93,14 @@ fn a_statement_that_would_read_the_open_file_is_refused_and_the_lock_holds() {
         format!("SELECT * FROM \"{at}\""),
         format!("COPY phase19_t FROM '{at}'"),
         format!("SELECT * FROM read_csv($${at}$$)"),
-        format!("SELECT * FROM read_csv(E'{}')", at.replace('/', "\\/")),
+        format!("SELECT * FROM read_csv(E'{}')", slashed.replace('/', "\\/")),
         // Other ways of writing the same path.
         format!("SELECT * FROM read_csv('{name}/phase19.duckdb')"),
         format!("SELECT * FROM read_csv('./{name}/phase19.duckdb')"),
         format!("SELECT * FROM read_csv('{dir}/../{name}/phase19.duckdb')"),
-        format!("SELECT * FROM read_csv('file:{at}')"),
-        format!("SELECT * FROM read_csv('file://{at}')"),
-        format!("SELECT * FROM read_csv('file://localhost{at}')"),
+        format!("SELECT * FROM read_csv('file:{addressed}')"),
+        format!("SELECT * FROM read_csv('file://{addressed}')"),
+        format!("SELECT * FROM read_csv('file://localhost{addressed}')"),
         format!("SELECT * FROM read_csv(['{csv}', '{at}'])"),
         // Patterns that take the file in.
         format!("SELECT * FROM read_csv('{dir}/*')"),
@@ -103,6 +119,16 @@ fn a_statement_that_would_read_the_open_file_is_refused_and_the_lock_holds() {
         format!("SET VARIABLE phase19_f = '{at}'"),
     ] {
         assert_refused(&mut f.engine, &sql, &file);
+    }
+    if cfg!(windows) {
+        for long in [
+            format!(r"\\?\{at}"),
+            format!(r"\\?\{dir}/*"),
+            format!(r"\\?\{dir}\*.duckdb"),
+        ] {
+            let sql = format!("SELECT * FROM read_csv('{long}')");
+            assert_refused(&mut f.engine, &sql, &file);
+        }
     }
     f.engine
         .run(&format!("SET file_search_path = '{dir}'"))

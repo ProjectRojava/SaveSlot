@@ -17,7 +17,7 @@ DuckDB is embedded, like SQLite, so ADR-018 is the model. The spike found four p
 4. Open modes: read and write (the file must exist), read only, create, in memory. An in-memory database lives until its last session closes. **Every read-only session runs each statement in a `READ ONLY` transaction**, which DuckDB enforces for every database, also one the session attaches itself. It refuses `IMPORT DATABASE`, which runs a script that could end that transaction.
 
    DuckDB runs every statement of a text it is given, so SaveSlot takes one at a time and divides the text by the rules of DuckDB's own tokenizer, ported to `saveslot_core::duckdb`. A test compares the two on generated texts; a new DuckDB version must pass it.
-5. A file held by another program is refused with that program's name. The message suggests read-only only when DuckDB says that would work: it does not when the other program writes.
+5. A file held by another program is refused with that program's name. The message suggests read-only only when DuckDB says that would work: it does not when the other program writes, and on Windows it never says so.
 
 ### Extensions
 6. **DuckDB never downloads or loads code.** Turning off automatic install is not enough. When a database is created SaveSlot also turns off external access with local folders allowed, points the extension repositories at a folder that does not exist, and locks these settings; other settings stay changeable. Only what is built in is available: JSON, Parquet, ICU. `INSTALL` and `LOAD` are also refused by name, for a clear message.

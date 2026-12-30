@@ -166,10 +166,13 @@ fn a_file_held_by_another_program_is_refused_with_a_message_that_names_it() {
 
     let _reader = Holder::new(&path, "read");
     let message = refusal(open(&path, DuckDbOpenMode::ReadWrite));
-    assert!(
-        message.ends_with("Close it there, or open the file read-only."),
-        "{message}"
-    );
+    // SaveSlot advises it only when DuckDB says reading would work, which it does not on Windows.
+    let advice = if cfg!(windows) {
+        "Close it there."
+    } else {
+        "Close it there, or open the file read-only."
+    };
+    assert!(message.ends_with(advice), "{message}");
     let session = open(&path, DuckDbOpenMode::ReadOnly).unwrap();
     assert_eq!(rows(&session), 1);
 }

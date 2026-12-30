@@ -488,8 +488,10 @@ fn completion_is_fast_on_the_large_model() {
     timings.sort();
     let p95 = timings[timings.len() * 95 / 100];
     eprintln!("completion p95 on the large model: {p95:?}");
-    // The 50 ms budget is gated on release builds in 11m; this catches an accidental O(n²).
-    assert!(p95.as_millis() < 500, "p95 {p95:?}");
+    // The 50 ms budget is gated on release builds in 11m; this catches an accidental O(n²). The
+    // limit is wide because this is a debug build sharing a CI runner with every other test: the
+    // Intel Mac runner has measured 525 ms with nothing changed.
+    assert!(p95.as_millis() < 1500, "p95 {p95:?}");
 }
 
 #[test]
