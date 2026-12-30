@@ -17,13 +17,14 @@ Make CSV imports faster, finish what v0.10 left at freeze, fix what users report
 ## In scope
 
 - **Priority: faster CSV imports** ([21.5](#215-faster-csv-imports-priority)), the first work after v0.10
+- Load more rows of a query result ([21.6](#216-load-more-rows-of-a-query-result))
 - Work that moved out of v0.10 at feature freeze
 - Fixes for problems users report on v0.10 (held capacity)
 - Release of v0.11.0: quality gates, packaging for the new engine and the new binary, docs
 
 ## Out of scope
 
-- New features beyond Phases 19 and 20. Requests that arrive as field reports go to the v0.12 list.
+- New features beyond Phases 19 and 20 and load more rows (21.6). Requests that arrive as field reports go to the v0.12 list.
 - The WASM plugin API (CU-8): it waits for extension requests that the declarative extension points cannot meet (roadmap §14.1).
 
 ## Work breakdown
@@ -34,7 +35,7 @@ Make CSV imports faster, finish what v0.10 left at freeze, fix what users report
 
 From [phase 18](../v0.10/phase-18-release.md#moved-to-later), at the v0.10 freeze. 17f–17l are all in v0.10. Signing comes first, because the others build on it.
 
-- [ ] Signed and notarized macOS builds with a disk image; signed Windows builds with an installer. Needs accounts in the owner's name.
+- [ ] Signed builds on macOS, Windows and Linux, with a disk image for macOS and an installer for Windows: planned in [phase 21a](phase-21a-signed-builds.md).
 - [ ] Automatic updates, after signing.
 - [ ] Homebrew, winget, Flathub, AUR, `.rpm`, AppImage; a preview channel.
 - [ ] A website: a landing page with a table to try, the downloads, and the user docs built with mdBook ([design](../../superpowers/specs/2026-12-28-website-design.md), [build plan](../../superpowers/plans/2026-12-28-website.md)). It waits for nothing else here and can go live before v0.11.0.
@@ -55,7 +56,7 @@ Each item keeps the acceptance criteria from its original phase.
 ### 21.3 Stability promises
 
 - [ ] The v0.10 compatibility fixtures (Phase 18.2) load unchanged.
-- [ ] A new engine kind in `connections.toml` and workspace files is additive. In a workspace, v0.10 leaves the DuckDB data source out, says so by name and keeps the others. In `connections.toml` it does not skip: SaveSlot stops and names the version needed (ADR-096).
+- [ ] A new engine kind in `connections.toml` and workspace files is additive. In a workspace, v0.10 leaves the DuckDB data source out, says so by name and keeps the others. In `connections.toml` it does not skip: SaveSlot stops and names the version needed (ADR-096). So a `connections.toml` that holds a DuckDB profile is written in a newer format, with `needs = "0.11.0"`; in the current format v0.10 would take it for a damaged file and set it aside.
 - [ ] New action names (open data file, DuckDB-specific actions) are additions only; no action is renamed.
 
 ### 21.4 Release
@@ -77,13 +78,22 @@ Where v0.10 stands ([numbers](../../perf/v0.10.md#the-budget-that-changed)): 10 
 - [ ] Agree on a new budget with the owner once the first numbers are in, and write it into roadmap §9. Proposal: at most 1.5 times as long as `psql \copy`.
 - [ ] Nothing is lost for it: a bad row is still named by row and line, a refused batch is still undone on its own (ADR-049), **Cancel** still works, and memory stays constant.
 
+### 21.6 Load more rows of a query result
+
+A console result that stops at the row limit gets a **Load more** button: the statement runs again with a higher limit, up to 100,000 rows, without page numbers or infinite scroll. The [design](../../superpowers/specs/2026-12-29-load-more-results-design.md) holds the rules and the [build plan](../../superpowers/plans/2026-12-29-load-more-results.md) the tasks. It needs no driver changes.
+
+- [ ] Limits, and replacing a result's rows in the grid (plan task 1).
+- [ ] Loading more rows, only for statements that read, with edits, cancel and failures handled as designed (plan task 2).
+- [ ] Footer, user docs and ADR (plan task 3).
+
 ## Acceptance criteria
 
 1. Every 21.1 item that is in v0.11 meets its original phase's acceptance criteria.
 2. Zero open `release-blocker` and no open `0.11-field` issue labelled as a blocker.
-3. v0.10 compatibility fixtures pass; v0.10 opens a v0.11 `connections.toml` that holds a DuckDB profile and keeps working.
-4. Auto-update from 0.10.x to 0.11.0 works on all platforms and installs `saveslot-lsp`.
+3. v0.10 compatibility fixtures pass. Given a v0.11 `connections.toml` that holds a DuckDB profile, v0.10 changes nothing and says that SaveSlot 0.11.0 is needed. A workspace with a DuckDB data source still opens in v0.10, which leaves that source out by name and keeps the others.
+4. Installing 0.11.0 over 0.10.x keeps connections and settings and installs `saveslot-lsp`, on all platforms. v0.10 has no updater, so this is a manual install; if automatic updates (21.1) ship in 0.11.0, it updates itself to a newer test build on all platforms.
 5. CSV imports meet the budget agreed in 21.5, and the import tests pass unchanged on every engine.
+6. A cut-off console result loads more rows as the [design](../../superpowers/specs/2026-12-29-load-more-results-design.md) describes, on every engine, DuckDB included.
 
 ## Risks
 

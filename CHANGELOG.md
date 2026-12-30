@@ -4,6 +4,10 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- macOS: download SaveSlot as a disk image (`.dmg`) and drag it to Applications.
+
 ### Changed
 
 - The source of a function, procedure, trigger or rule has an **Edit…** button, so the editor and **Record run…** are one click away.
@@ -32,6 +36,8 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - Tests for the findings of the 0.10.0 check.
 - ADR-108: when a tab with an open transaction closes.
 - Results of checking 0.10.0 in a real window, with what was not run (`docs/testing/results-0.10.0.md`).
+- v0.11 plan: added loading more rows of a result, and corrected the criteria for opening newer files and for upgrading from 0.10.
+- v0.11 plan: signed builds for macOS, Windows and Linux, and the macOS disk image (phase 21a).
 
 ## [0.10.0] - 2026-12-29
 
