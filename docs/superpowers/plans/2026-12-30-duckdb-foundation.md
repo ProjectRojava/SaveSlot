@@ -303,7 +303,7 @@ Decided while building it:
 - Produces, with the signatures of `saveslot_sqlite::Engine`: `query`, `query_timeout`, `query_params`, `execute`, `execute_bound`, `stream`, `tx_status`
 - Produces in core: `duckdb::db_error(message: &str, sql: &str, prefix_bytes: usize) -> DbError`
 
-- [ ] **Step 1: Write the failing error tests** in core, from messages the probe captured:
+- [x] **Step 1: Write the failing error tests** in core, from messages the probe captured:
 
 | Type and subtype in the JSON | SQLSTATE |
 |---|---|
@@ -318,8 +318,8 @@ Decided while building it:
 
 `position` is a 0-based byte offset: `select 'é', nope from (select 1 a)` reports `13` and must give character `13` (1-based), not 14. An offset inside the prefix SaveSlot added gives `None`. Text that is not JSON still gives a readable message. The detail names DuckDB's own error type.
 
-- [ ] **Step 2: Implement `db_error`; run** `cargo test -p saveslot-core duckdb`. Expected: PASS.
-- [ ] **Step 3: Write the failing statement tests**
+- [x] **Step 2: Implement `db_error`; run** `cargo test -p saveslot-core duckdb`. Expected: PASS.
+- [x] **Step 3: Write the failing statement tests**
 
 ```rust
 #[test] fn every_type_reads_as_text_and_casts_back_to_the_same_value()   // every type of S28, nested included
@@ -336,7 +336,7 @@ Decided while building it:
 #[test] fn streaming_fifty_million_rows_uses_constant_memory()  // stops after 1M rows; RSS grows < 100 MB
 ```
 
-- [ ] **Step 4: Implement `text.rs`.** SaveSlot asks DuckDB for the text instead of imitating it:
+- [x] **Step 4: Implement `text.rs`.** SaveSlot asks DuckDB for the text instead of imitating it:
 
 ```rust
 pub(crate) enum Read { Cast(String), Returning(String), Plain }
@@ -347,9 +347,18 @@ pub(crate) fn plan_read(sql: &str, columns: &[ColumnMeta]) -> Read
   - `Cast`, for `SELECT`, `FROM`, `WITH` without a data change, `VALUES`, `TABLE`, `DESCRIBE`, `SUMMARIZE`, `SHOW`, `PIVOT`, `UNPIVOT`: `SELECT #1::VARCHAR, #2::VARCHAR, … FROM (⏎<sql without its last semicolon>⏎)`. The positions keep duplicate names apart, the line breaks end a trailing comment. `BLOB` columns use the hex form of Task 2. Names and types come from `DESCRIBE <sql>` with the same values bound; it does not run the statement.
   - `Returning`, for `INSERT`/`UPDATE`/`DELETE … RETURNING`: `WITH saveslot_r AS (⏎<sql>⏎) SELECT COLUMNS(*)::VARCHAR FROM saveslot_r`.
   - `Plain`, for everything else (`EXPLAIN`, `CALL`, `PRAGMA`, `EXECUTE`): simple values are written in Rust. If `column_logical_type` shows a nested column, refuse **before running** with `0A000`: "Cast the column to VARCHAR to see it here."
-- [ ] **Step 5: Implement the rest.** `tx.rs`: after each statement ask `txid_current()` twice; equal is `InTransaction`, different is `Idle`, the aborted error is `Failed`. When the status is `Failed` and the statement is `COMMIT` or `END`, run `ROLLBACK` and return that tag. `deadline.rs`: one waiting thread per engine that interrupts at the deadline; the messages match SQLite's (`statement timeout: cancelled after Ns`, `CoreError::Timeout`). `stream` uses `stream_arrow`. Rows changed come from `Statement::execute`; `column_count()` is 1 for statements without rows, so decide by the statement's text, not by that count.
-- [ ] **Step 6: Run** `cargo test -p saveslot-duckdb` three times (threads and timing). Expected: PASS each time.
-- [ ] **Step 7: Commit** `feat(duckdb): run, stream and time out statements`
+- [x] **Step 5: Implement the rest.** `tx.rs`: after each statement ask `txid_current()` twice; equal is `InTransaction`, different is `Idle`, the aborted error is `Failed`. When the status is `Failed` and the statement is `COMMIT` or `END`, run `ROLLBACK` and return that tag. `deadline.rs`: one waiting thread per engine that interrupts at the deadline; the messages match SQLite's (`statement timeout: cancelled after Ns`, `CoreError::Timeout`). `stream` uses `stream_arrow`. Rows changed come from `Statement::execute`; `column_count()` is 1 for statements without rows, so decide by the statement's text, not by that count.
+- [x] **Step 6: Run** `cargo test -p saveslot-duckdb` three times (threads and timing). Expected: PASS each time.
+- [x] **Step 7: Commit** `feat(duckdb): run, stream and time out statements`
+
+Decided while building it:
+- `Engine::dispatch` is the one way to run a user's statement: one statement, no extensions, the open-file check (statement text and bound values), the read-only transaction. `run` is gone; the startup script uses `dispatch`.
+- What a statement returns is decided in core (`Statement::shape`: query, change, rows, command) instead of `plan_read`.
+- Errors from preparing a statement put `Binder Error: ` before the JSON, which `db_error` now passes over.
+- A change with `RETURNING` is read whole, so that a row limit never stops the change. Its column types come from `typeof`, so a result with no rows has names only, and a repeated name is shown with a suffix (`i_1`).
+- Arrow writes floats, dates and times differently from DuckDB. `written.rs` writes dates and times itself and hands floats back to DuckDB to format. A timestamp with time zone there is in UTC.
+- A passed deadline interrupts again every 20 ms: an interrupt between two of SaveSlot's queries is lost. It is cleared before a read-only transaction is ended.
+- The open-file check refuses when the session cannot say what is open, rather than taking it to be nothing.
 
 ---
 

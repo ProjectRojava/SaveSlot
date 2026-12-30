@@ -5,7 +5,7 @@ mod common;
 
 use std::path::Path;
 
-use common::{check, memory, refusal};
+use common::{check, memory, refusal, run};
 use saveslot_duckdb::{Engine, registry};
 
 const CHILD: &str = "SAVESLOT_PHASE19_CHILD";
@@ -66,11 +66,7 @@ fn duckdb_never_installs_or_loads_an_extension() {
             "{message}"
         );
     }
-    assert!(
-        engine
-            .run("SET autoinstall_known_extensions = true")
-            .is_err()
-    );
+    assert!(run(&mut engine, "SET autoinstall_known_extensions = true").is_err());
     check(
         &mut engine,
         "NOT current_setting('autoinstall_known_extensions')",
@@ -108,7 +104,7 @@ fn a_url_is_never_fetched() {
         "SELECT * FROM 'http://localhost:1/a.parquet'",
         "ATTACH 'https://example.invalid/phase19.duckdb'",
     ] {
-        assert!(engine.run(sql).is_err(), "{sql}");
+        assert!(run(&mut engine, sql).is_err(), "{sql}");
     }
 }
 
@@ -144,17 +140,17 @@ fn local_files_can_still_be_read_and_written() {
     let dir = tempfile::tempdir().unwrap();
     let at = |name: &str| dir.path().join(name).display().to_string();
     let mut engine = Engine::open(&memory()).unwrap();
-    engine
-        .run("CREATE TABLE phase19_t AS SELECT i FROM range(10) r(i)")
-        .unwrap();
+    run(
+        &mut engine,
+        "CREATE TABLE phase19_t AS SELECT i FROM range(10) r(i)",
+    )
+    .unwrap();
     for (file, read) in [
         ("phase19.csv", "read_csv"),
         ("phase19.parquet", "read_parquet"),
         ("phase19.json", "read_json"),
     ] {
-        engine
-            .run(&format!("COPY phase19_t TO '{}'", at(file)))
-            .unwrap();
+        run(&mut engine, &format!("COPY phase19_t TO '{}'", at(file))).unwrap();
         check(
             &mut engine,
             &format!("(SELECT count(*) FROM {read}('{}')) = 10", at(file)),
@@ -176,7 +172,7 @@ fn ordinary_settings_can_still_be_changed() {
         "SET memory_limit = '1GB'",
         "SET search_path = 'main'",
     ] {
-        engine.run(sql).unwrap();
+        run(&mut engine, sql).unwrap();
     }
     check(&mut engine, "current_setting('TimeZone') = 'Europe/Paris'");
 }

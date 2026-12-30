@@ -41,29 +41,72 @@ pub fn lock_refusal(file: &Path, message: &str) -> Option<String> {
 }
 
 /// DuckDB's error as SaveSlot's, from the JSON it writes with `errors_as_json`, or from its plain
-/// text. `sql` is the statement and `prefix_bytes` what SaveSlot put before it: both are for the
-/// error's position, which is not read yet.
-pub fn db_error(message: &str, _sql: &str, _prefix_bytes: usize) -> DbError {
-    let json: Option<serde_json::Value> = serde_json::from_str(message).ok();
+/// text. `sql` is the statement the user wrote and `prefix_bytes` what SaveSlot put before it in
+/// what DuckDB ran: DuckDB's position is a byte offset into that.
+pub fn db_error(message: &str, sql: &str, prefix_bytes: usize) -> DbError {
+    // A statement that fails to prepare says its kind before the JSON: `Binder Error: {…}`.
+    let object = message
+        .find('{')
+        .filter(|&at| at == 0 || message[..at].ends_with("Error: "))
+        .and_then(|at| message.get(at..));
+    let json: Option<serde_json::Value> = object.and_then(|text| serde_json::from_str(text).ok());
     let field = |name: &str| json.as_ref()?.get(name)?.as_str();
     let kind = field("exception_type");
     let said = field("exception_message").unwrap_or(message);
-    let sqlstate = match kind.unwrap_or_default().to_ascii_lowercase().as_str() {
-        "interrupt" => "57014",
-        "permission" => "42501",
-        "parser" => "42601",
-        _ if said.contains("in read-only mode") => "25006",
-        "transactioncontext" if said.contains("transaction is aborted") => "25P02",
-        _ => "XX000",
-    };
+    let position = field("position")
+        .and_then(|offset| offset.parse::<usize>().ok())
+        .and_then(|offset| offset.checked_sub(prefix_bytes))
+        .and_then(|offset| sql.get(..offset))
+        .and_then(|before| u32::try_from(before.chars().count() + 1).ok());
     DbError {
-        sqlstate: sqlstate.into(),
+        sqlstate: sqlstate(
+            kind.unwrap_or_default(),
+            field("error_subtype").unwrap_or_default(),
+            field("type").unwrap_or_default(),
+            said,
+        )
+        .into(),
         severity: "ERROR".into(),
         message: said.into(),
         detail: kind.map(|kind| format!("DuckDB {kind} error")),
         hint: None,
-        position: None,
+        position,
         context: None,
+    }
+}
+
+/// DuckDB has no codes of its own, so PostgreSQL's are read from its error types and, where the
+/// type says too little, from its wording.
+fn sqlstate(kind: &str, subtype: &str, object: &str, said: &str) -> &'static str {
+    match kind.to_ascii_lowercase().as_str() {
+        "interrupt" => "57014",
+        "permission" => "42501",
+        "parser" => "42601",
+        "conversion" => "22P02",
+        "io" => "58030",
+        "constraint" if said.starts_with("Violates foreign key") => "23503",
+        "constraint" if said.starts_with("NOT NULL constraint") => "23502",
+        "constraint" if said.starts_with("CHECK constraint") => "23514",
+        "constraint" => "23505",
+        // A commit that fails says why only in its text, which can quote a key.
+        "transactioncontext" if said.contains("constraint violation") => "23505",
+        "transactioncontext" if said.contains("transaction is aborted") => "25P02",
+        _ if said.contains("in read-only mode") => "25006",
+        "transactioncontext" if said.to_ascii_lowercase().contains("conflict") => "40001",
+        "catalog" => match subtype {
+            "ENTRY_ALREADY_EXISTS" => "42P07",
+            "MISSING_ENTRY" if object == "Table" => "42P01",
+            "MISSING_ENTRY" => "42704",
+            // A table in a schema that is not there.
+            _ if said.starts_with("Table with name") && said.contains("does not exist") => "42P01",
+            _ => "XX000",
+        },
+        "binder"
+            if subtype == "COLUMN_NOT_FOUND" || said.contains("does not have a column named") =>
+        {
+            "42703"
+        }
+        _ => "XX000",
     }
 }
 
@@ -80,7 +123,45 @@ pub struct Statement {
     imports: bool,
     /// Where its quoted tokens stand: strings and quoted names.
     quotes: Vec<Range<usize>>,
+    /// What says what it does: its first word or `(`, and for a `WITH` the one after the named
+    /// queries.
+    verb: String,
+    /// Whether it has a `RETURNING` of its own.
+    returning: bool,
+    /// Whether a named query of a `WITH` changes data.
+    changes_inside: bool,
 }
+
+/// What a statement gives back, which says how it is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    /// Rows from reading, whose columns can be asked for as text.
+    Query,
+    /// `INSERT`, `UPDATE`, `DELETE` or `MERGE`.
+    Change { returning: bool },
+    /// Rows that cannot be asked for as text: `EXPLAIN`, `CALL`, `PRAGMA`, `EXECUTE` and a `WITH`
+    /// that changes data on the way.
+    Rows,
+    /// Nothing to show.
+    Command,
+}
+
+const CHANGES: &[&str] = &["INSERT", "UPDATE", "DELETE", "MERGE"];
+const READS: &[&str] = &[
+    "SELECT",
+    "FROM",
+    "VALUES",
+    "TABLE",
+    "DESCRIBE",
+    "DESC",
+    "SUMMARIZE",
+    "SHOW",
+    "PIVOT",
+    "PIVOT_WIDER",
+    "UNPIVOT",
+    "PIVOT_LONGER",
+    "(",
+];
 
 /// What a statement does to the transaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +178,28 @@ pub enum Control {
 const KEPT: usize = 6;
 
 impl Statement {
+    /// What says what it does: its first word, and for a `WITH` the one after the named queries.
+    pub fn verb(&self) -> &str {
+        &self.verb
+    }
+
+    pub fn shape(&self) -> Shape {
+        let verb = self.verb.as_str();
+        if self.word(0) == "WITH" && self.changes_inside {
+            Shape::Rows
+        } else if CHANGES.contains(&verb) {
+            Shape::Change {
+                returning: self.returning,
+            }
+        } else if READS.contains(&verb) || verb == "WITH" {
+            Shape::Query
+        } else if matches!(verb, "EXPLAIN" | "CALL" | "PRAGMA" | "EXECUTE") {
+            Shape::Rows
+        } else {
+            Shape::Command
+        }
+    }
+
     fn word(&self, at: usize) -> &str {
         self.words
             .get(at)
@@ -165,6 +268,9 @@ pub fn statements(sql: &str) -> Vec<Statement> {
     let mut all = Vec::new();
     let mut open: Option<Statement> = None;
     let mut last_word_was_import = false;
+    // How deep in brackets, and the token before, in upper case.
+    let mut depth = 0usize;
+    let mut before = String::new();
     let mut i = 0;
     while i < b.len() {
         let start = i;
@@ -222,12 +328,17 @@ pub fn statements(sql: &str) -> Vec<Statement> {
         let word = word.then(|| String::from_utf8_lossy(&b[start..end]).to_ascii_uppercase());
         let statement = open.get_or_insert_with(|| {
             last_word_was_import = false;
+            depth = 0;
+            before.clear();
             Statement {
                 range: start..end,
                 words: Vec::new(),
                 tokens: 0,
                 imports: false,
                 quotes: Vec::new(),
+                verb: String::new(),
+                returning: false,
+                changes_inside: false,
             }
         });
         statement.range.end = end;
@@ -242,8 +353,34 @@ pub fn statements(sql: &str) -> Vec<Statement> {
         };
         last_word_was_import = word.as_deref() == Some("IMPORT");
         if statement.words.len() < KEPT {
-            statement.words.push(word);
+            statement.words.push(word.clone());
         }
+        let token = match (&word, c) {
+            (Some(word), _) => word.as_str(),
+            (None, b'(') => "(",
+            (None, b')') => ")",
+            (None, b',') => ",",
+            _ => "",
+        };
+        if statement.tokens == 1 {
+            statement.verb = token.to_owned();
+        } else if statement.verb == "WITH" && depth == 0 {
+            // A named query may be called like a verb; the statement's own follows none of these.
+            let names = matches!(before.as_str(), "WITH" | "RECURSIVE" | ",");
+            let verb = CHANGES.contains(&token) || READS.contains(&token);
+            if verb && !names && (token != "(" || before == ")") {
+                statement.verb = token.to_owned();
+            }
+        }
+        statement.changes_inside |= before == "(" && CHANGES.contains(&token);
+        statement.returning |= depth == 0 && token == "RETURNING";
+        match c {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        before.clear();
+        before.push_str(token);
     }
     all.extend(open);
     all
@@ -942,7 +1079,66 @@ mod tests {
 
 #[cfg(test)]
 mod statement_tests {
-    use super::{Control, statements};
+    use super::{Control, Shape, statements};
+
+    #[test]
+    fn what_a_statement_does_says_how_its_rows_are_read() {
+        let change = |returning| Shape::Change { returning };
+        for (sql, shape) in [
+            ("SELECT 1", Shape::Query),
+            (" -- a note\n from t", Shape::Query),
+            ("VALUES (1)", Shape::Query),
+            ("TABLE t", Shape::Query),
+            ("DESCRIBE t", Shape::Query),
+            ("desc t", Shape::Query),
+            ("SUMMARIZE t", Shape::Query),
+            ("SHOW TABLES", Shape::Query),
+            ("PIVOT u ON k USING sum(v)", Shape::Query),
+            ("UNPIVOT u ON y INTO NAME n VALUE w", Shape::Query),
+            ("(SELECT 1) UNION (SELECT 2)", Shape::Query),
+            ("WITH q AS (SELECT 1) SELECT * FROM q", Shape::Query),
+            (
+                "with recursive update(x) as (select 1), delete as not materialized (select 2) from update",
+                Shape::Query,
+            ),
+            (
+                "WITH q AS (SELECT 1) (SELECT * FROM q) UNION SELECT 2",
+                Shape::Query,
+            ),
+            ("INSERT INTO t VALUES (1)", change(false)),
+            ("insert into t values (1) returning *", change(true)),
+            ("UPDATE t SET a = 1 RETURNING a", change(true)),
+            ("DELETE FROM t", change(false)),
+            (
+                "MERGE INTO t USING s ON t.i = s.i WHEN MATCHED THEN DELETE",
+                change(false),
+            ),
+            (
+                "WITH q AS (SELECT 1) INSERT INTO t SELECT * FROM q RETURNING i",
+                change(true),
+            ),
+            // Not its own: in a string, a quoted name or a subquery.
+            (
+                "INSERT INTO t VALUES ('returning', (SELECT 1 AS \"returning\"))",
+                change(false),
+            ),
+            // DuckDB runs a change inside a `WITH` only at the top, so it cannot be wrapped.
+            (
+                "WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d",
+                Shape::Rows,
+            ),
+            ("EXPLAIN SELECT 1", Shape::Rows),
+            ("CALL pragma_version()", Shape::Rows),
+            ("PRAGMA version", Shape::Rows),
+            ("EXECUTE p", Shape::Rows),
+            ("CREATE TABLE t AS SELECT 1", Shape::Command),
+            ("SET threads = 2", Shape::Command),
+            ("BEGIN", Shape::Command),
+            ("COPY t TO 'x.csv'", Shape::Command),
+        ] {
+            assert_eq!(statements(sql)[0].shape(), shape, "{sql}");
+        }
+    }
 
     fn texts(sql: &str) -> Vec<&str> {
         statements(sql)
@@ -1072,38 +1268,224 @@ mod statement_tests {
 mod error_tests {
     use super::db_error;
 
+    /// DuckDB's JSON, with `subtype` as `error_subtype` and `object` as `type` when given.
+    fn json(kind: &str, said: &str, subtype: &str, object: &str) -> String {
+        let mut json = serde_json::json!({"exception_type": kind, "exception_message": said});
+        for (name, value) in [("error_subtype", subtype), ("type", object)] {
+            if !value.is_empty() {
+                json[name] = value.into();
+            }
+        }
+        json.to_string()
+    }
+
+    #[test]
+    fn a_kind_written_before_the_json_is_passed_over() {
+        let said = r#"Binder Error: {"exception_type":"Binder","exception_message":"Referenced column \"nope\" not found in FROM clause!","position":"7","error_subtype":"COLUMN_NOT_FOUND"}"#;
+        let e = db_error(said, "select nope", 0);
+        assert_eq!((e.sqlstate.as_str(), e.position), ("42703", Some(8)));
+        assert_eq!(
+            e.message,
+            "Referenced column \"nope\" not found in FROM clause!"
+        );
+        let plain = db_error("Parser Error: no { here", "x", 0);
+        assert_eq!(plain.message, "Parser Error: no { here");
+    }
+
     #[test]
     fn duckdbs_errors_get_a_sqlstate_and_their_own_type() {
-        for (kind, said, sqlstate) in [
+        // The messages are DuckDB 2.0.1's own.
+        for (kind, said, subtype, object, sqlstate) in [
             (
-                "TransactionContext",
-                "Cannot write to database \\\"a\\\" - transaction is launched in read-only mode",
-                "25006",
+                "Constraint",
+                "Duplicate key \"id: 1\" violates primary key constraint.",
+                "",
+                "",
+                "23505",
             ),
             (
-                "Invalid Input",
-                "Cannot execute statement of type \\\"CREATE\\\" on database \\\"a\\\" which is attached in read-only mode!",
-                "25006",
+                "Constraint",
+                "Duplicate key \"u: 1\" violates unique constraint.",
+                "",
+                "",
+                "23505",
+            ),
+            (
+                "Constraint",
+                "Violates foreign key constraint because key \"id: 9\" does not exist in the referenced table",
+                "",
+                "",
+                "23503",
+            ),
+            (
+                "Constraint",
+                "Violates foreign key constraint because key \"p: 1\" is still referenced by a foreign key in a different table.",
+                "",
+                "",
+                "23503",
+            ),
+            (
+                "Constraint",
+                "NOT NULL constraint failed: p.n",
+                "",
+                "",
+                "23502",
+            ),
+            (
+                "Constraint",
+                "CHECK constraint failed on table \"p\" with expression CHECK((n > 0))",
+                "",
+                "",
+                "23514",
+            ),
+            (
+                "Catalog",
+                "Table with name nope does not exist!",
+                "MISSING_ENTRY",
+                "Table",
+                "42P01",
+            ),
+            (
+                "Catalog",
+                "Table with name \"a.b.t\" does not exist because schema \"a.b\" does not exist.",
+                "",
+                "",
+                "42P01",
+            ),
+            (
+                "Catalog",
+                "Scalar Function with name nope does not exist!",
+                "MISSING_ENTRY",
+                "Scalar Function",
+                "42704",
+            ),
+            (
+                "Catalog",
+                "unrecognized configuration parameter \"nope\"",
+                "MISSING_ENTRY",
+                "configuration parameter",
+                "42704",
+            ),
+            (
+                "Catalog",
+                "Table with name \"p\" already exists!",
+                "ENTRY_ALREADY_EXISTS",
+                "Table",
+                "42P07",
+            ),
+            (
+                "Binder",
+                "Referenced column \"nope\" not found in FROM clause!",
+                "COLUMN_NOT_FOUND",
+                "",
+                "42703",
+            ),
+            (
+                "Binder",
+                "Values list \"x\" does not have a column named \"nope\"",
+                "",
+                "",
+                "42703",
+            ),
+            (
+                "Binder",
+                "Could not choose a best candidate function",
+                "",
+                "",
+                "XX000",
+            ),
+            (
+                "Parser",
+                "syntax error at or near \"SELEC\"",
+                "SYNTAX_ERROR",
+                "",
+                "42601",
+            ),
+            ("INTERRUPT", "Interrupted!", "", "", "57014"),
+            // A commit's own failures have no subtype, so what they say comes first.
+            (
+                "TransactionContext",
+                "Failed to commit: PRIMARY KEY or UNIQUE constraint violation: duplicate key \"conflict\"",
+                "",
+                "",
+                "23505",
+            ),
+            ("TransactionContext", "Conflict on update!", "", "", "40001"),
+            (
+                "TransactionContext",
+                "Failed to commit: write-write conflict on key: \"7\"",
+                "",
+                "",
+                "40001",
             ),
             (
                 "TransactionContext",
                 "Current transaction is aborted (please ROLLBACK)",
+                "",
+                "",
                 "25P02",
             ),
-            ("INTERRUPT", "Interrupted!", "57014"),
-            ("Permission", "Cannot access file", "42501"),
-            ("Parser", "syntax error at or near \\\"SELEC\\\"", "42601"),
-            ("Catalog", "Table with name nope does not exist!", "XX000"),
+            (
+                "TransactionContext",
+                "Cannot write to database \"a\" - transaction is launched in read-only mode",
+                "",
+                "",
+                "25006",
+            ),
+            (
+                "Invalid Input",
+                "Cannot execute statement of type \"INSERT\" on database \"ro\" which is attached in read-only mode!",
+                "",
+                "",
+                "25006",
+            ),
+            (
+                "Conversion",
+                "Could not convert string 'x' to INT32",
+                "",
+                "",
+                "22P02",
+            ),
+            (
+                "IO",
+                "No files found that match the pattern \"/nope/nope.csv\"",
+                "",
+                "",
+                "58030",
+            ),
+            ("Permission", "Cannot access file", "", "", "42501"),
+            ("Invalid Input", "mine", "", "", "XX000"),
         ] {
-            let json = format!(r#"{{"exception_type":"{kind}","exception_message":"{said}"}}"#);
+            let json = json(kind, said, subtype, object);
             let error = db_error(&json, "SELECT 1", 0);
             assert_eq!(error.sqlstate, sqlstate, "{json}");
-            assert_eq!(error.message, said.replace("\\\"", "\""));
+            assert_eq!(error.message, said);
             assert_eq!(
                 error.detail.as_deref(),
                 Some(&*format!("DuckDB {kind} error"))
             );
         }
+    }
+
+    #[test]
+    fn a_position_is_counted_in_characters_of_the_statement_the_user_wrote() {
+        let at = |offset: &str, sql: &str, prefix: usize| {
+            let json = format!(
+                r#"{{"exception_type":"Binder","exception_message":"x","position":"{offset}"}}"#
+            );
+            db_error(&json, sql, prefix).position
+        };
+        // DuckDB counts bytes: `é` is two.
+        let sql = "select 'é', nope from (select 1 a)";
+        assert_eq!(at("13", sql, 0), Some(13));
+        assert_eq!(at("0", sql, 0), Some(1));
+        // What SaveSlot put before the statement is not the user's.
+        assert_eq!(at("20", sql, 7), Some(13));
+        assert_eq!(at("3", sql, 7), None);
+        // Past the end, inside a character, or no number at all.
+        assert_eq!(at("99", sql, 0), None);
+        assert_eq!(at("9", sql, 0), None);
+        assert_eq!(at("x", sql, 0), None);
     }
 
     #[test]

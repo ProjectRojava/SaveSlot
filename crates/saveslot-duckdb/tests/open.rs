@@ -4,7 +4,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{check, memory, profile, refusal};
+use common::{check, memory, profile, refusal, run};
 use saveslot_core::{ConnectionProfile, CoreError, DuckDbOpenMode, EngineKind};
 use saveslot_duckdb::{Engine, registry};
 
@@ -40,12 +40,11 @@ fn a_session_starts_in_utc_and_in_the_database_the_profile_names() {
     let mut first = Engine::open(&profile(&file, DuckDbOpenMode::Create)).unwrap();
     check(&mut first, "current_setting('TimeZone') = 'UTC'");
     let other = dir.path().join("phase19_other.duckdb");
-    first
-        .run(&format!(
-            "ATTACH '{}' AS \"phase19_Other db\"",
-            other.display()
-        ))
-        .unwrap();
+    run(
+        &mut first,
+        &format!("ATTACH '{}' AS \"phase19_Other db\"", other.display()),
+    )
+    .unwrap();
     let mut named = profile(&file, DuckDbOpenMode::ReadWrite);
     named.database = "phase19_Other db".into();
     let mut second = Engine::open(&named).unwrap();
@@ -89,10 +88,8 @@ fn two_statements_in_one_call_are_refused_and_neither_runs() {
     assert_eq!(sqlstate, "42601");
     assert!(message.contains("one statement"), "{message}");
     assert_eq!(count(&ours, TABLES), 0);
-    engine
-        .run("CREATE TABLE phase19_a (i int); -- done")
-        .unwrap();
-    engine.run(" ; -- nothing to run").unwrap();
+    run(&mut engine, "CREATE TABLE phase19_a (i int); -- done").unwrap();
+    run(&mut engine, " ; -- nothing to run").unwrap();
 }
 
 #[test]
@@ -139,8 +136,8 @@ fn a_read_only_session_refuses_writes_with_25006() {
     std::fs::write(&csv, "i\n5\n").unwrap();
     {
         let mut writer = Engine::open(&profile(&file, DuckDbOpenMode::Create)).unwrap();
-        writer.run("CREATE TABLE phase19_t (i int)").unwrap();
-        writer.run("INSERT INTO phase19_t VALUES (1)").unwrap();
+        run(&mut writer, "CREATE TABLE phase19_t (i int)").unwrap();
+        run(&mut writer, "INSERT INTO phase19_t VALUES (1)").unwrap();
     }
     let ours = profile(&file, DuckDbOpenMode::ReadOnly);
     let mut reader = Engine::open(&ours).unwrap();
@@ -150,12 +147,11 @@ fn a_read_only_session_refuses_writes_with_25006() {
     }
     // Nor to a second database that the session attaches itself, for writing.
     let added = dir.path().join("phase19_added.duckdb");
-    reader
-        .run(&format!(
-            "ATTACH '{}' AS added (READ_ONLY false)",
-            added.display()
-        ))
-        .unwrap();
+    run(
+        &mut reader,
+        &format!("ATTACH '{}' AS added (READ_ONLY false)", added.display()),
+    )
+    .unwrap();
     assert_eq!(
         refusal(&mut reader, "CREATE TABLE added.t (i int)").0,
         "25006"
@@ -180,8 +176,8 @@ fn a_read_only_session_refuses_writes_while_another_session_can_write() {
     std::fs::write(&csv, "i\n5\n").unwrap();
     let writing = profile(&file, DuckDbOpenMode::Create);
     let mut writer = Engine::open(&writing).unwrap();
-    writer.run("CREATE TABLE phase19_t (i int)").unwrap();
-    writer.run("INSERT INTO phase19_t VALUES (1)").unwrap();
+    run(&mut writer, "CREATE TABLE phase19_t (i int)").unwrap();
+    run(&mut writer, "INSERT INTO phase19_t VALUES (1)").unwrap();
 
     let mut reading = profile(&file, DuckDbOpenMode::ReadWrite);
     reading.read_only = true;
@@ -212,8 +208,8 @@ fn a_read_only_session_refuses_writes_while_another_session_can_write() {
     ] {
         assert_eq!(refusal(&mut reader, &sql).0, "25006", "{sql}");
     }
-    reader.run("PREPARE phase19_end AS COMMIT").ok();
-    reader.run("EXECUTE phase19_end").ok();
+    run(&mut reader, "PREPARE phase19_end AS COMMIT").ok();
+    run(&mut reader, "EXECUTE phase19_end").ok();
     assert_eq!(refusal(&mut reader, "DELETE FROM phase19_t").0, "25006");
     assert_eq!(
         count(&writing, "SELECT count(*) FROM phase19_t WHERE i = 1"),
@@ -221,7 +217,7 @@ fn a_read_only_session_refuses_writes_while_another_session_can_write() {
     );
     assert_eq!(count(&writing, TABLES), 1);
     // The writer is not held back.
-    writer.run("INSERT INTO phase19_t VALUES (2)").unwrap();
+    run(&mut writer, "INSERT INTO phase19_t VALUES (2)").unwrap();
     check(&mut reader, "(SELECT count(*) FROM phase19_t) = 2");
 }
 
@@ -231,7 +227,7 @@ fn a_read_only_session_cannot_begin_a_writing_transaction() {
     let file = dir.path().join("phase19_tx.duckdb");
     let writing = profile(&file, DuckDbOpenMode::Create);
     let mut writer = Engine::open(&writing).unwrap();
-    writer.run("CREATE TABLE phase19_t (i int)").unwrap();
+    run(&mut writer, "CREATE TABLE phase19_t (i int)").unwrap();
     let mut reading = profile(&file, DuckDbOpenMode::ReadWrite);
     reading.read_only = true;
     let mut reader = Engine::open(&reading).unwrap();
@@ -240,7 +236,7 @@ fn a_read_only_session_cannot_begin_a_writing_transaction() {
         assert_eq!(refusal(&mut reader, sql).0, "25006", "{sql}");
     }
     for begin in ["BEGIN", "START TRANSACTION", "BEGIN WORK READ ONLY"] {
-        reader.run(begin).unwrap();
+        run(&mut reader, begin).unwrap();
         assert_eq!(
             refusal(&mut reader, "INSERT INTO phase19_t VALUES (1)").0,
             "25006",
@@ -248,11 +244,11 @@ fn a_read_only_session_cannot_begin_a_writing_transaction() {
         );
         // The mistake spoils the transaction, as on PostgreSQL.
         assert_eq!(refusal(&mut reader, "SELECT 1").0, "25P02", "{begin}");
-        reader.run("ROLLBACK").unwrap();
+        run(&mut reader, "ROLLBACK").unwrap();
     }
-    reader.run("BEGIN").unwrap();
-    reader.run("SELECT * FROM phase19_t").unwrap();
-    reader.run("COMMIT").unwrap();
+    run(&mut reader, "BEGIN").unwrap();
+    run(&mut reader, "SELECT * FROM phase19_t").unwrap();
+    run(&mut reader, "COMMIT").unwrap();
     assert_eq!(
         refusal(&mut reader, "INSERT INTO phase19_t VALUES (1)").0,
         "25006"

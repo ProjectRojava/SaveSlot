@@ -4,20 +4,25 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use duckdb::{Connection, InterruptHandle, params};
-use saveslot_core::duckdb::{Control, Statement, db_error, statements};
+use saveslot_core::duckdb::{Control, Statement, statements};
 use saveslot_core::{
-    ConnectErrorKind, ConnectionProfile, CoreError, DuckDbOpenMode, EngineKind, ServerInfo,
-    TlsState, TxStatus,
+    Cell, ConnectErrorKind, ConnectionProfile, CoreError, DbError, DuckDbOpenMode, EngineKind,
+    ExecOptions, ExecResult, ResultSet, ServerInfo, StatementOutcome, StreamEvent, TlsState,
+    TxStatus,
 };
 
 use crate::config::{error, refused};
+use crate::deadline::Deadline;
 use crate::guard;
 use crate::registry::{self, Lease};
+use crate::text::{self, Done, Out, Part, duck_error};
 use crate::tx;
 
 pub struct Engine {
     lease: Lease,
     info: ServerInfo,
+    /// Started for the first statement that has a timeout.
+    deadline: Option<Deadline>,
 }
 
 impl Engine {
@@ -45,21 +50,22 @@ impl Engine {
                 mysql: None,
             })
             .map_err(|e| failed(format!("could not start a session: {e}")))?;
-        let mut engine = Self { lease, info };
+        let mut engine = Self {
+            lease,
+            info,
+            deadline: None,
+        };
         let script = &profile.session.startup_script;
         for statement in statements(script) {
             let Some(text) = script.get(statement.range.clone()) else {
                 continue;
             };
-            if let Err(e) = engine.run(text) {
+            if let Err(e) = engine.dispatch(text, &[], &mut |_| true) {
                 let before = script.get(..statement.range.start).unwrap_or_default();
                 let line = before.matches('\n').count() + 1;
-                let said = match e {
-                    CoreError::Db(e) => e.message,
-                    other => other.to_string(),
-                };
                 return Err(failed(format!(
-                    "the startup script failed at line {line}: {said}"
+                    "the startup script failed at line {line}: {}",
+                    e.message
                 )));
             }
         }
@@ -75,32 +81,219 @@ impl Engine {
         self.lease.connection().interrupt_handle()
     }
 
+    pub fn tx_status(&self) -> TxStatus {
+        tx::status(self.lease.connection())
+    }
+
     pub fn ping(&self) -> Result<Duration, CoreError> {
         let started = Instant::now();
         let conn = self.lease.connection();
         match conn.execute_batch("SELECT 1") {
             // A spoilt transaction answers with its error: the session is there all the same.
-            Err(e) if tx::status(conn) != TxStatus::Failed => Err(duck_error(&e, "SELECT 1")),
+            Err(e) if tx::status(conn) != TxStatus::Failed => {
+                Err(duck_error(&e, "SELECT 1", 0).into())
+            }
             _ => Ok(started.elapsed()),
         }
     }
 
-    /// Runs one statement and drops what it returns.
-    pub fn run(&mut self, sql: &str) -> Result<(), CoreError> {
+    /// Runs one statement and returns at most `max_rows` rows.
+    pub fn query(&mut self, sql: &str, max_rows: usize) -> Result<ResultSet, CoreError> {
+        let (rs, _) = self.collect(sql, &[], Some(max_rows))?;
+        Ok(rs)
+    }
+
+    /// Like [`query`](Self::query), interrupted with `CoreError::Timeout` once `timeout` passes.
+    pub fn query_timeout(
+        &mut self,
+        sql: &str,
+        max_rows: usize,
+        timeout: Option<Duration>,
+    ) -> Result<ResultSet, CoreError> {
+        let deadline = timeout.map(|t| Instant::now() + t);
+        self.interrupt_at(deadline)?;
+        let result = self.query(sql, max_rows);
+        self.interrupt_at(None)?;
+        match result {
+            Err(CoreError::Db(e))
+                if e.sqlstate == "57014" && deadline.is_some_and(|d| Instant::now() >= d) =>
+            {
+                Err(CoreError::Timeout)
+            }
+            other => other,
+        }
+    }
+
+    /// Runs one statement with `$1`, `$2`, … bound as text.
+    pub fn query_params(&mut self, sql: &str, params: &[String]) -> Result<ResultSet, CoreError> {
+        let binds: Vec<Option<String>> = params.iter().cloned().map(Some).collect();
+        let (rs, _) = self.collect(sql, &binds, None)?;
+        Ok(rs)
+    }
+
+    /// Runs one editor statement: bounded fetch, command tag, transaction status.
+    pub fn execute(&mut self, sql: &str, opts: ExecOptions) -> ExecResult {
+        self.execute_bound(sql, &[], opts)
+    }
+
+    /// [`execute`](Self::execute) with `$1`, `$2`, … bound as text (ADR-029).
+    #[allow(clippy::result_large_err)]
+    pub fn execute_bound(
+        &mut self,
+        sql: &str,
+        binds: &[Option<String>],
+        opts: ExecOptions,
+    ) -> ExecResult {
+        let started = Instant::now();
+        let deadline = opts.statement_timeout.map(|t| started + t);
+        let result = self.interrupt_at(deadline).and_then(|()| {
+            let result = self.collect(sql, binds, opts.max_rows);
+            self.interrupt_at(None)?;
+            result
+        });
+        let outcome = match result {
+            Ok((rs, done)) => match done {
+                Done::Rows => StatementOutcome::Rows(Arc::new(rs)),
+                Done::Command { tag, rows_affected } => {
+                    StatementOutcome::Command { tag, rows_affected }
+                }
+            },
+            Err(mut e) => {
+                if e.sqlstate == "57014" && deadline.is_some_and(|d| Instant::now() >= d) {
+                    e.message = format!(
+                        "statement timeout: cancelled after {}s",
+                        opts.statement_timeout.map_or(0, |t| t.as_secs())
+                    );
+                }
+                StatementOutcome::Error(e)
+            }
+        };
+        ExecResult {
+            outcome,
+            elapsed: started.elapsed(),
+            notices: vec![],
+            tx: self.tx_status(),
+        }
+    }
+
+    /// Streams a statement's rows in batches. `emit` returns `false` when the receiver is gone,
+    /// which stops the statement.
+    pub fn stream(
+        &mut self,
+        sql: &str,
+        params: &[String],
+        batch_rows: usize,
+        emit: &mut dyn FnMut(StreamEvent) -> bool,
+    ) {
+        let binds: Vec<Option<String>> = params.iter().cloned().map(Some).collect();
+        let size = batch_rows.max(1);
+        let mut batch: Vec<Vec<Cell>> = Vec::new();
+        let mut columns_sent = false;
+        let mut listening = true;
+        let result = self.dispatch(sql, &binds, &mut |part| {
+            listening = match part {
+                Part::Columns(columns) => {
+                    columns_sent = true;
+                    emit(StreamEvent::Columns(columns))
+                }
+                Part::Row(row) => {
+                    batch.push(row);
+                    batch.len() < size || emit(StreamEvent::Rows(std::mem::take(&mut batch)))
+                }
+            };
+            listening
+        });
+        if !listening {
+            return;
+        }
+        match result {
+            Err(e) => {
+                emit(StreamEvent::Failed(e.into()));
+            }
+            Ok(_) => {
+                if !columns_sent && !emit(StreamEvent::Columns(Vec::new())) {
+                    return;
+                }
+                if !batch.is_empty() && !emit(StreamEvent::Rows(batch)) {
+                    return;
+                }
+                emit(StreamEvent::Done);
+            }
+        }
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn interrupt_at(&mut self, at: Option<Instant>) -> Result<(), DbError> {
+        if at.is_some() && self.deadline.is_none() {
+            let started = Deadline::new(self.interrupt_handle()).map_err(|e| {
+                error(
+                    "XX000",
+                    &format!("could not start the statement timeout: {e}"),
+                )
+            })?;
+            self.deadline = Some(started);
+        }
+        if let Some(deadline) = &self.deadline {
+            deadline.set(at);
+        }
+        Ok(())
+    }
+
+    /// The result of one statement, with at most `max_rows` rows.
+    #[allow(clippy::result_large_err)]
+    fn collect(
+        &mut self,
+        sql: &str,
+        binds: &[Option<String>],
+        max_rows: Option<usize>,
+    ) -> Result<(ResultSet, Done), DbError> {
+        let mut rs = ResultSet::default();
+        let done = self.dispatch(sql, binds, &mut |part| match part {
+            Part::Columns(columns) => {
+                rs.columns = columns;
+                true
+            }
+            Part::Row(row) => {
+                if max_rows.is_some_and(|max| rs.rows.len() >= max) {
+                    rs.truncated = true;
+                    false
+                } else {
+                    rs.rows.push(row);
+                    true
+                }
+            }
+        })?;
+        if let Done::Command { tag, .. } = &done {
+            rs.command_tag = Some(tag.clone());
+        }
+        Ok((rs, done))
+    }
+
+    /// Every statement that runs goes through here: one at a time, no extensions, nothing that
+    /// reads an open database file, and only reading in a read-only session.
+    #[allow(clippy::result_large_err)]
+    fn dispatch(
+        &mut self,
+        sql: &str,
+        binds: &[Option<String>],
+        out: &mut Out<'_>,
+    ) -> Result<Done, DbError> {
         let found = statements(sql);
         let statement = match found.as_slice() {
-            [] => return Ok(()),
+            [] => return Ok(done(String::new())),
             [statement] => statement,
             // DuckDB would run them all.
-            _ => return Err(refusal("42601", "Run one statement at a time.")),
+            _ => return Err(error("42601", "Run one statement at a time.")),
         };
         if let Some(e) = refused(sql) {
-            return Err(e.into());
+            return Err(e);
         }
         let conn = self.lease.connection();
-        if let Some(file) = guard::reached_file(conn, sql, statement) {
+        let reached =
+            guard::reached_file(conn, sql, statement, binds).map_err(|e| duck_error(&e, "", 0))?;
+        if let Some(file) = reached {
             let name = file.file_name().unwrap_or_default().to_string_lossy();
-            return Err(refusal(
+            return Err(error(
                 "55006",
                 &format!(
                     "{name} is a database SaveSlot has open. Reading it as a file would drop \
@@ -109,45 +302,77 @@ impl Engine {
                 ),
             ));
         }
-        let run = |text: &str| conn.execute_batch(text).map_err(|e| duck_error(&e, text));
+        // DuckDB says a failed transaction was committed, and keeps nothing of it.
+        if statement.control() == Some(Control::End)
+            && statement.verb() != "ROLLBACK"
+            && statement.verb() != "ABORT"
+            && tx::status(conn) == TxStatus::Failed
+        {
+            batch(conn, "ROLLBACK")?;
+            return Ok(done("ROLLBACK".into()));
+        }
         if self.info.read_only {
-            run_read_only(conn, statement, sql, run)
+            let deadline = self.deadline.as_ref();
+            // Ending the transaction must not be interrupted: it would be left open.
+            let settle = || {
+                if let Some(deadline) = deadline {
+                    deadline.set(None);
+                }
+            };
+            run_read_only(conn, statement, settle, || {
+                text::run(conn, sql, statement, binds, out)
+            })
         } else {
-            run(sql)
+            text::run(conn, sql, statement, binds, out)
         }
     }
 }
 
+fn done(tag: String) -> Done {
+    Done::Command {
+        tag,
+        rows_affected: 0,
+    }
+}
+
+/// Runs a statement of SaveSlot's own.
+#[allow(clippy::result_large_err)]
+fn batch(conn: &Connection, sql: &str) -> Result<(), DbError> {
+    conn.execute_batch(sql).map_err(|e| duck_error(&e, sql, 0))
+}
+
 /// Every statement of a read-only session runs in a `READ ONLY` transaction, which DuckDB holds to,
 /// for attached databases too. That also covers a database opened read-only.
+#[allow(clippy::result_large_err)]
 fn run_read_only(
     conn: &Connection,
     statement: &Statement,
-    sql: &str,
-    run: impl Fn(&str) -> Result<(), CoreError>,
-) -> Result<(), CoreError> {
+    settle: impl FnOnce(),
+    run: impl FnOnce() -> Result<Done, DbError>,
+) -> Result<Done, DbError> {
     const BEGIN: &str = "BEGIN TRANSACTION READ ONLY";
     // Such a script can end the transaction and go on to write.
     if statement.runs_a_script_from_disk() {
-        return Err(refusal(
+        return Err(error(
             "25006",
             "A read-only session cannot import a database.",
         ));
     }
     match statement.control() {
-        Some(Control::Begin) => run(BEGIN),
-        Some(Control::BeginWriting) => Err(refusal(
+        Some(Control::Begin) => batch(conn, BEGIN).map(|()| done("BEGIN".into())),
+        Some(Control::BeginWriting) => Err(error(
             "25006",
             "This session is read-only: it cannot begin a writing transaction.",
         )),
-        Some(Control::End) => run(sql),
-        None if tx::status(conn) != TxStatus::Idle => run(sql),
+        Some(Control::End) => run(),
+        None if tx::status(conn) != TxStatus::Idle => run(),
         None => {
-            run(BEGIN)?;
-            let result = run(sql);
+            batch(conn, BEGIN)?;
+            let result = run();
+            settle();
             let end = if result.is_ok() { "COMMIT" } else { "ROLLBACK" };
             // The statement may have ended the transaction itself, so there may be none left.
-            // A `COMMIT` that was interrupted must not leave one behind.
+            // A `COMMIT` that failed must not leave one behind.
             if conn.execute_batch(end).is_err() {
                 let _ = conn.execute_batch("ROLLBACK");
             }
@@ -172,16 +397,4 @@ fn set_up(conn: &Connection, database: &str) -> duckdb::Result<(String, String)>
         [],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )
-}
-
-fn duck_error(e: &duckdb::Error, sql: &str) -> CoreError {
-    let said = match e {
-        duckdb::Error::DuckDBFailure(_, Some(said)) => said.clone(),
-        other => other.to_string(),
-    };
-    db_error(&said, sql, 0).into()
-}
-
-fn refusal(sqlstate: &str, message: &str) -> CoreError {
-    error(sqlstate, message).into()
 }

@@ -88,17 +88,18 @@ fn open_databases() -> MutexGuard<'static, Option<HashMap<Key, Database>>> {
 }
 
 /// Every database file DuckDB holds open in this process: each database, and whatever is attached
-/// to it. `session` also knows of an attachment that its transaction has not committed.
-pub(crate) fn open_files(session: &Connection) -> Vec<PathBuf> {
-    let attached = |conn: &Connection| -> Vec<String> {
-        conn.prepare("SELECT path FROM duckdb_databases() WHERE path IS NOT NULL")
-            .and_then(|mut paths| paths.query_map([], |row| row.get(0))?.collect())
-            .unwrap_or_default()
+/// to it. `session` also knows of an attachment that its transaction has not committed. An error
+/// means the list could not be read, which is not the same as there being none.
+pub(crate) fn open_files(session: &Connection) -> duckdb::Result<Vec<PathBuf>> {
+    let attached = |conn: &Connection| -> duckdb::Result<Vec<String>> {
+        conn.prepare("SELECT path FROM duckdb_databases() WHERE path IS NOT NULL")?
+            .query_map([], |row| row.get(0))?
+            .collect()
     };
-    let mut paths = attached(session);
+    let mut paths = attached(session)?;
     let guard = open_databases();
     for database in guard.iter().flat_map(HashMap::values) {
-        paths.extend(attached(&database.root));
+        paths.extend(attached(&database.root)?);
     }
     drop(guard);
     let mut files: Vec<PathBuf> = paths
@@ -107,7 +108,7 @@ pub(crate) fn open_files(session: &Connection) -> Vec<PathBuf> {
         .collect();
     files.sort();
     files.dedup();
-    files
+    Ok(files)
 }
 
 /// A session on the profile's database, which is opened unless another session has it open.

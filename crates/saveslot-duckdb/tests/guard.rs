@@ -6,8 +6,8 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use common::{check, memory, profile, refusal};
-use saveslot_core::DuckDbOpenMode;
+use common::{check, memory, profile, refusal, run};
+use saveslot_core::{DuckDbOpenMode, ExecOptions, ExecResult, StatementOutcome, StreamEvent};
 use saveslot_duckdb::Engine;
 use tempfile::TempDir;
 
@@ -49,10 +49,8 @@ fn fixture() -> Fixture {
     let file = real.join("phase19.duckdb");
     std::fs::write(real.join("phase19.csv"), "i\n1\n").unwrap();
     let mut engine = Engine::open(&profile(&file, DuckDbOpenMode::Create)).unwrap();
-    engine
-        .run("CREATE TABLE phase19_t AS SELECT 1 AS i")
-        .unwrap();
-    engine.run("CHECKPOINT").unwrap();
+    run(&mut engine, "CREATE TABLE phase19_t AS SELECT 1 AS i").unwrap();
+    run(&mut engine, "CHECKPOINT").unwrap();
     Fixture {
         folder: real.display().to_string(),
         name: real.file_name().unwrap().to_string_lossy().into_owned(),
@@ -130,9 +128,7 @@ fn a_statement_that_would_read_the_open_file_is_refused_and_the_lock_holds() {
             assert_refused(&mut f.engine, &sql, &file);
         }
     }
-    f.engine
-        .run(&format!("SET file_search_path = '{dir}'"))
-        .unwrap();
+    run(&mut f.engine, &format!("SET file_search_path = '{dir}'")).unwrap();
     for sql in [
         "SELECT * FROM read_csv('phase19.duckdb')",
         "SELECT * FROM read_csv('phase19.d*')",
@@ -141,9 +137,7 @@ fn a_statement_that_would_read_the_open_file_is_refused_and_the_lock_holds() {
         assert_refused(&mut f.engine, sql, &file);
     }
 
-    f.engine
-        .run(&format!("SET home_directory = '{dir}'"))
-        .unwrap();
+    run(&mut f.engine, &format!("SET home_directory = '{dir}'")).unwrap();
     assert_refused(
         &mut f.engine,
         "SELECT * FROM read_csv('~/phase19.duckdb')",
@@ -192,16 +186,18 @@ fn another_open_database_and_an_attached_one_are_guarded_too() {
         &format!("SELECT * FROM read_csv('{}')", ours.file.display()),
         &ours.file,
     );
-    other
-        .run(&format!("ATTACH '{}' AS phase19_added", attached.display()))
-        .unwrap();
+    run(
+        &mut other,
+        &format!("ATTACH '{}' AS phase19_added", attached.display()),
+    )
+    .unwrap();
     let read = format!("SELECT * FROM read_csv('{}')", attached.display());
     assert_refused(&mut other, &read, &attached);
     // Detached, it is a file like any other.
-    other.run("DETACH phase19_added").unwrap();
-    other.run(&read).ok();
+    run(&mut other, "DETACH phase19_added").unwrap();
+    run(&mut other, &read).ok();
     assert!(!matches!(
-        other.run(&read),
+        run(&mut other, &read),
         Err(e) if e.to_string().contains("has open")
     ));
 }
@@ -224,7 +220,7 @@ fn files_beside_the_database_can_still_be_read_and_written() {
         format!("SELECT '{dir}', 'phase19', 'duckdb', '*', 'a?b', '[', '**', ''"),
         "SELECT * FROM phase19_t WHERE i::VARCHAR LIKE '%?*'".into(),
     ] {
-        f.engine.run(&sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        run(&mut f.engine, &sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
         assert!(locked(&f.file), "{sql}");
     }
 }
@@ -250,7 +246,7 @@ fn attaching_a_file_that_is_open_is_left_to_duckdb() {
     // Attaching an open file under another name is DuckDB's to refuse.
     for file in [&ours.file, &other] {
         let sql = format!("ATTACH '{}' AS phase19_again", file.display());
-        let said = second.run(&sql).err().map(|e| e.to_string());
+        let said = run(&mut second, &sql).err().map(|e| e.to_string());
         assert!(
             said.as_deref()
                 .is_none_or(|said| !said.contains("has open")),
@@ -258,4 +254,51 @@ fn attaching_a_file_that_is_open_is_left_to_duckdb() {
         );
         assert!(locked(file), "the lock is gone after {sql}: {said:?}");
     }
+}
+
+#[test]
+fn every_way_of_running_a_statement_is_guarded() {
+    let mut f = fixture();
+    let at = f.file.display().to_string();
+    let sql = format!("SELECT * FROM read_csv('{at}')");
+    let bound = "SELECT * FROM read_csv($1)";
+    let binds = [at.clone()];
+    let refused = |said: String| assert!(said.contains("has open"), "{said}");
+    let failed = |result: ExecResult| match result.outcome {
+        StatementOutcome::Error(e) => e.message,
+        other => panic!("{other:?}"),
+    };
+    let options = ExecOptions::default();
+    refused(f.engine.query(&sql, 1).unwrap_err().to_string());
+    refused(
+        f.engine
+            .query_timeout(&sql, 1, None)
+            .unwrap_err()
+            .to_string(),
+    );
+    refused(
+        f.engine
+            .query_params(bound, &binds)
+            .unwrap_err()
+            .to_string(),
+    );
+    refused(failed(f.engine.execute(&sql, options)));
+    let binds_or_null = [Some(at.clone())];
+    refused(failed(f.engine.execute_bound(
+        bound,
+        &binds_or_null,
+        options,
+    )));
+    for (sql, binds) in [(sql.as_str(), &[][..]), (bound, &binds[..])] {
+        let mut said = Vec::new();
+        f.engine.stream(sql, binds, 10, &mut |event| {
+            match event {
+                StreamEvent::Failed(e) => said.push(e.to_string()),
+                other => panic!("{other:?}"),
+            }
+            true
+        });
+        refused(said.concat());
+    }
+    assert!(locked(&f.file));
 }

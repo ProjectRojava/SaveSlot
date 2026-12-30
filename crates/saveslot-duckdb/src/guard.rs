@@ -3,7 +3,8 @@
 //! DuckDB holds a database file with a POSIX lock, which is lost as soon as the process closes any
 //! other handle on the file, and a statement that reads the file as data does just that. So one
 //! that names such a file, or a pattern that takes it in, is refused. Only the statement's quoted
-//! text is looked at: a path put together while the statement runs gets past this.
+//! text and the values bound to it are looked at: a path put together while the statement runs
+//! gets past this.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -15,23 +16,30 @@ use crate::registry;
 /// Longer text than this is no path.
 const LONGEST_PATH: usize = 4096;
 
-/// The open database file that `statement` of `sql` would reach by name.
-pub(crate) fn reached_file(conn: &Connection, sql: &str, statement: &Statement) -> Option<PathBuf> {
+/// The open database file that `statement` of `sql` would reach by name, in its text or in one of
+/// the values bound to it.
+pub(crate) fn reached_file(
+    conn: &Connection,
+    sql: &str,
+    statement: &Statement,
+    binds: &[Option<String>],
+) -> duckdb::Result<Option<PathBuf>> {
     // DuckDB keeps an `ATTACH` from opening a file twice, and startup scripts repeat them.
     if statement.attaches() {
-        return None;
+        return Ok(None);
     }
     let mut named = statement.quoted(sql);
+    named.extend(binds.iter().flatten().cloned());
     named.retain(|text| !text.is_empty() && text.len() <= LONGEST_PATH && !text.contains('\0'));
     if named.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let files = registry::open_files(conn);
+    let files = registry::open_files(conn)?;
     if files.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let (home, searched) = places(conn);
-    named.iter().find_map(|text| {
+    let (home, searched) = places(conn)?;
+    Ok(named.iter().find_map(|text| {
         let path = spelled_out(text, &home, cfg!(windows));
         // A bare `*` or `**` names no file or folder, and is far more often a value than a
         // pattern, so it is not matched against the working folder.
@@ -44,20 +52,18 @@ pub(crate) fn reached_file(conn: &Connection, sql: &str, statement: &Statement) 
             let path = plain(folder.join(&path), cfg!(windows));
             files.iter().find(|file| reaches(&path, file)).cloned()
         })
-    })
+    }))
 }
 
 /// The home folder DuckDB reads `~` as, and where it looks for a relative path: the working folder
 /// and whatever `file_search_path` names.
-fn places(conn: &Connection) -> (String, Vec<PathBuf>) {
-    let (home, search): (String, String) = conn
-        .query_row(
-            "SELECT current_setting('home_directory')::VARCHAR, \
-             current_setting('file_search_path')::VARCHAR",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap_or_default();
+fn places(conn: &Connection) -> duckdb::Result<(String, Vec<PathBuf>)> {
+    let (home, search): (String, String) = conn.query_row(
+        "SELECT current_setting('home_directory')::VARCHAR, \
+         current_setting('file_search_path')::VARCHAR",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
     let home = if home.is_empty() {
         std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default()
     } else {
@@ -70,7 +76,7 @@ fn places(conn: &Connection) -> (String, Vec<PathBuf>) {
             .filter(|folder| !folder.is_empty())
             .map(PathBuf::from),
     );
-    (home, folders)
+    Ok((home, folders))
 }
 
 /// A leading `~` or `file:` as DuckDB reads it.
@@ -171,7 +177,20 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use saveslot_core::duckdb::statements;
+
     use super::*;
+
+    #[test]
+    fn a_session_that_cannot_be_asked_is_not_taken_to_hold_nothing() {
+        let conn = Connection::open_in_memory().unwrap();
+        // An error leaves the transaction answering nothing but with an error.
+        conn.execute_batch("BEGIN").unwrap();
+        assert!(conn.execute_batch("SELECT nope").is_err());
+        let sql = "SELECT * FROM 'phase19.csv'";
+        let statement = &statements(sql)[0];
+        assert!(reached_file(&conn, sql, statement, &[]).is_err());
+    }
 
     #[test]
     fn a_file_address_is_read_as_duckdb_reads_it_on_each_system() {
