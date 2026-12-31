@@ -3,13 +3,16 @@
 //! name the table by oid, which the session resolves; SQLite names it directly. Tables
 //! `phase12_origin_a` and `phase12_origin_b`, dropped at the end.
 
-use saveslot_conformance::{block_on, exec, ok, targets};
+use saveslot_conformance::{block_on, exec, ok, targets_skipping};
 use saveslot_core::result_edit::{OriginTable, origin_columns, origin_table};
 use saveslot_core::{ColumnOrigin, EngineKind, StatementOutcome};
 
 #[test]
 fn result_columns_carry_their_table_origin() {
-    for t in targets() {
+    for t in targets_skipping(
+        &[EngineKind::DuckDb],
+        "DuckDB does not say which table column a result column comes from",
+    ) {
         let s = t.connect();
         for table in ["phase12_origin_a", "phase12_origin_b"] {
             t.drop_table(&s, table);

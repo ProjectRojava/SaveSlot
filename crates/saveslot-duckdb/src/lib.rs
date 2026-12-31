@@ -6,6 +6,8 @@ mod deadline;
 mod engine;
 mod gate;
 mod guard;
+mod introspect;
+mod model;
 pub mod registry;
 mod schema_run;
 mod text;

@@ -309,6 +309,10 @@ fn introspect(s: &SessionHandle, schema: &str) -> SchemaModel {
 #[test]
 fn every_object_kind_is_modeled_as_the_snapshot_says() {
     for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
+        if t.engine == EngineKind::DuckDb {
+            eprintln!("SKIP DuckDB: its kinds are tested in saveslot-duckdb's model tests");
+            continue;
+        }
         let s = t.connect();
         let schemas: Vec<&str> = if t.engine == EngineKind::Sqlite {
             for sql in SQLITE_FIXTURE {

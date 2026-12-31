@@ -2,14 +2,17 @@
 //! other types have none, and SQLite has no enums. Type `phase12_mood`, table `phase12_enum`,
 //! dropped at the end.
 
-use saveslot_conformance::{block_on, exec, ok, targets};
+use saveslot_conformance::{block_on, exec, ok, targets_skipping};
 use saveslot_core::value::{Scalar, TypeCategory};
 use saveslot_core::value_edit::{EditorKind, editor_kind};
 use saveslot_core::{EngineKind, classify};
 
 #[test]
 fn enum_labels_come_in_declared_order() {
-    for t in targets() {
+    for t in targets_skipping(
+        &[EngineKind::DuckDb],
+        "the value editor gets DuckDB's enum labels in DuckDB plan 2",
+    ) {
         let s = t.connect();
         if t.engine == EngineKind::Sqlite {
             assert_eq!(

@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_conformance::{DUCKDB_LOADS, Target, block_on, exec, ok, targets_skipping};
 use saveslot_core::load::{LoadColumn, LoadSpec, LoadTarget, auto_match, create_table_sql};
 use saveslot_core::{EngineKind, StatementOutcome};
 use saveslot_pg::SessionHandle;
@@ -149,7 +149,7 @@ fn import(
 
 #[test]
 fn every_readable_format_round_trips_the_type_fixture_on_every_engine() {
-    for t in targets() {
+    for t in targets_skipping(&[EngineKind::DuckDb], DUCKDB_LOADS) {
         let s = t.connect();
         t.create_type_fixture(&s, TABLE);
         let dir = tempfile::tempdir().unwrap();
@@ -226,7 +226,7 @@ fn every_readable_format_round_trips_the_type_fixture_on_every_engine() {
 
 #[test]
 fn bad_rows_follow_the_error_policy() {
-    for t in targets() {
+    for t in targets_skipping(&[EngineKind::DuckDb], DUCKDB_LOADS) {
         let s = t.connect();
         let table = "phase13e_rt_policy";
         t.drop_table(&s, table);

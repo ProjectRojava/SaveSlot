@@ -2,7 +2,7 @@
 //! partial index are added, renames keep the data, and a failing change leaves nothing behind
 //! where DDL is transactional.
 
-use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets};
+use saveslot_conformance::{DUCKDB_DDL, MYSQL_FAMILY, Target, block_on, exec, ok, targets};
 use saveslot_core::{Capabilities, EngineKind, IndexKey};
 use saveslot_model::{ConstraintKind, Level, SchemaModel};
 use saveslot_pg::SessionHandle;
@@ -36,12 +36,22 @@ fn run(t: &Target, s: &SessionHandle, sql: &str) {
     ok(t, &exec(s, sql), sql);
 }
 
+/// Without DuckDB, and saying so.
+fn writes_ddl(t: &Target) -> bool {
+    let duckdb = t.engine == EngineKind::DuckDb;
+    if duckdb {
+        eprintln!("SKIP DuckDB: {DUCKDB_DDL}");
+    }
+    !duckdb
+}
+
 #[test]
 fn a_column_a_foreign_key_and_a_partial_index_are_added_and_renames_keep_the_rows() {
     // MySQL and MariaDB have their own case below: a schema there is a database.
     for t in targets()
         .into_iter()
         .filter(|t| !MYSQL_FAMILY.contains(&t.engine))
+        .filter(writes_ddl)
     {
         let s = t.connect();
         let server = t.engine != EngineKind::Sqlite;

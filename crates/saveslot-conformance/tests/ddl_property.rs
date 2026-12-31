@@ -8,7 +8,7 @@
 
 use proptest::strategy::{Strategy, ValueTree};
 use proptest::test_runner::TestRunner;
-use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets};
+use saveslot_conformance::{DUCKDB_DDL, MYSQL_FAMILY, Target, block_on, exec, ok, targets};
 use saveslot_core::{Capabilities, EngineKind, SchemaStatement};
 use saveslot_model::{Body, DatabaseModel, Level, ObjectKind, SchemaModel};
 use saveslot_pg::SessionHandle;
@@ -195,6 +195,10 @@ fn mysql_pair(t: &Target, n: usize, a: DatabaseModel, b: DatabaseModel) {
 }
 
 fn pair(t: &Target, n: usize, a: DatabaseModel, b: DatabaseModel) {
+    if t.engine == EngineKind::DuckDb {
+        eprintln!("SKIP DuckDB: {DUCKDB_DDL}");
+        return;
+    }
     if MYSQL_FAMILY.contains(&t.engine) {
         return mysql_pair(t, n, a, b);
     }

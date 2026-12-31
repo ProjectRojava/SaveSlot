@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 saveslot-core.workspace = true
+saveslot-model.workspace = true
 duckdb.workspace = true
 glob = "0.3"
 uuid.workspace = true

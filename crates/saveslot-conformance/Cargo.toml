@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 saveslot-core.workspace = true
-saveslot-pg.workspace = true
+saveslot-pg = { workspace = true, features = ["duckdb"] }
 saveslot-model.workspace = true
 tempfile = "3"
 

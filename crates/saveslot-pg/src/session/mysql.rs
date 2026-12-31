@@ -370,7 +370,7 @@ async fn serve(
                 reply();
             }
             // Dropping the job drops its reply: the caller sees `SessionClosed`.
-            Command::Sqlite(_) => {}
+            Command::Embedded(_) | Command::Sqlite(_) => {}
             Command::Close => {}
         }
         settle(&state, lost);

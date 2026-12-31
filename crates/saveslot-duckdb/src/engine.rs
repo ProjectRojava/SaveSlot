@@ -24,6 +24,9 @@ pub struct Engine {
     info: ServerInfo,
     /// Started for the first statement that has a timeout.
     deadline: Option<Deadline>,
+    /// How many catalog queries were asked, for the test that holds a schema read to a few.
+    #[cfg(test)]
+    pub(crate) catalog_queries: std::cell::Cell<usize>,
 }
 
 impl Engine {
@@ -55,6 +58,8 @@ impl Engine {
             lease,
             info,
             deadline: None,
+            #[cfg(test)]
+            catalog_queries: std::cell::Cell::new(0),
         };
         let script = &profile.session.startup_script;
         for statement in statements(script) {

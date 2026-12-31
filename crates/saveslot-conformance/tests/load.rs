@@ -5,13 +5,20 @@
 //! there the load undoes a new or replaced table itself. Tables `phase13e_load*` and
 //! `phase16i_load*`, dropped at the end.
 
-use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets, targets_skipping};
+use saveslot_conformance::{
+    DUCKDB_LOADS, MYSQL_FAMILY, Target, block_on, exec, ok, targets, targets_skipping,
+};
 use saveslot_core::load::{Creates, LoadColumn, LoadSpec, LoadTarget, create_table_sql};
 use saveslot_core::{Cell, EngineKind, ExecOptions, StatementOutcome, dialect_for};
 use saveslot_pg::SessionHandle;
 
 fn family(t: &Target) -> bool {
     MYSQL_FAMILY.contains(&t.engine)
+}
+
+/// Every engine that can load rows.
+fn loading_targets() -> Vec<Target> {
+    targets_skipping(&[EngineKind::DuckDb], DUCKDB_LOADS)
 }
 
 fn mysql_targets() -> impl Iterator<Item = Target> {
@@ -75,7 +82,7 @@ const COLS: &[(&str, &str)] = &[("id", "integer"), ("n", "integer"), ("t", "text
 
 #[test]
 fn a_load_finds_bad_rows_and_loads_the_rest() {
-    for t in targets() {
+    for t in loading_targets() {
         let s = t.connect();
         let table = "phase13e_load";
         create(&t, &s, table);
@@ -126,7 +133,7 @@ fn a_load_finds_bad_rows_and_loads_the_rest() {
 
 #[test]
 fn stopping_or_dropping_the_loader_rolls_back_what_was_not_committed() {
-    for t in targets() {
+    for t in loading_targets() {
         let s = t.connect();
         let table = "phase13e_load_stop";
         create(&t, &s, table);
@@ -171,7 +178,7 @@ fn stopping_or_dropping_the_loader_rolls_back_what_was_not_committed() {
 
 #[test]
 fn a_new_table_is_created_in_the_load_and_bytes_load_as_bytes() {
-    for t in targets() {
+    for t in loading_targets() {
         let s = t.connect();
         let table = "phase13e_load_new";
         t.drop_table(&s, table);
@@ -215,7 +222,7 @@ fn a_new_table_is_created_in_the_load_and_bytes_load_as_bytes() {
 
 #[test]
 fn read_only_sessions_refuse_to_load() {
-    for t in targets() {
+    for t in loading_targets() {
         let s = t.connect();
         let table = "phase13e_load_ro";
         create(&t, &s, table);
@@ -230,10 +237,9 @@ fn read_only_sessions_refuse_to_load() {
 /// back as they were (CockroachDB would otherwise commit the DDL on its own, ADR-051).
 #[test]
 fn a_rolled_back_load_undoes_its_create_and_drop() {
-    for t in targets_skipping(
-        &MYSQL_FAMILY,
-        "their DDL commits by itself; the replacement test below covers what they can undo",
-    ) {
+    for t in loading_targets().into_iter().filter(|t| !family(t)) {
+        // MySQL and MariaDB: their DDL commits by itself; the replacement test below covers
+        // what they can undo.
         let s = t.connect();
         let (new, old) = ("phase13h_load_new", "phase13h_load_old");
         for sql in [

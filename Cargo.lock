@@ -8616,6 +8616,7 @@ dependencies = [
  "glob",
  "proptest",
  "saveslot-core",
+ "saveslot-model",
  "tempfile",
  "uuid",
 ]
@@ -8681,6 +8682,7 @@ dependencies = [
  "rustls",
  "rustls-native-certs",
  "saveslot-core",
+ "saveslot-duckdb",
  "saveslot-model",
  "saveslot-mysql",
  "saveslot-net",

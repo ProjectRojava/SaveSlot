@@ -6,7 +6,7 @@ use std::io::Write as _;
 use std::path::Path;
 
 use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets, targets_skipping};
-use saveslot_core::StatementOutcome;
+use saveslot_core::{Capabilities, StatementOutcome};
 use saveslot_pg::SessionHandle;
 use saveslot_transfer::script::{ScriptControl, ScriptOptions, ScriptSummary, run_script};
 
@@ -93,11 +93,26 @@ fn stop_continue_and_single_transaction_on_every_engine() {
             "{name}: the CREATE was rolled back"
         );
 
-        // Continue in a single transaction: the bad statement alone is undone.
-        let (sum, log) = run(&s, &path, false, true);
-        assert_eq!((sum.succeeded, sum.failed), (3, 1), "{name}: {log:?}");
-        assert!(sum.failures[0].message.contains("SQLSTATE"), "{name}");
-        assert_eq!(count(&t, &s, table).as_deref(), Some("3"), "{name}");
+        // Continue in a single transaction: the bad statement alone is undone. That takes a
+        // savepoint; without one the run does not start.
+        if s.info().capabilities.contains(Capabilities::SAVEPOINTS) {
+            let (sum, log) = run(&s, &path, false, true);
+            assert_eq!((sum.succeeded, sum.failed), (3, 1), "{name}: {log:?}");
+            assert!(sum.failures[0].message.contains("SQLSTATE"), "{name}");
+            assert_eq!(count(&t, &s, table).as_deref(), Some("3"), "{name}");
+        } else {
+            let options = ScriptOptions {
+                stop_on_error: false,
+                single_transaction: true,
+            };
+            let refused = block_on(run_script(&s, &path, options, &ScriptControl::default()))
+                .expect_err("no savepoints");
+            assert!(
+                refused.to_string().contains("has no savepoints"),
+                "{name}: {refused}"
+            );
+            assert_eq!(count(&t, &s, table), None, "{name}: nothing ran");
+        }
 
         // Continue without a transaction.
         ok(&t, &exec(&s, &drop), &drop);

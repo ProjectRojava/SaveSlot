@@ -12,11 +12,12 @@ license = "AGPL-3.0-only"
 
 [workspace.dependencies]
 saveslot-core = { path = "crates/saveslot-core" }
-saveslot-pg = { path = "crates/saveslot-pg" }
+saveslot-pg = { path = "crates/saveslot-pg", default-features = false }
 saveslot-store = { path = "crates/saveslot-store" }
 saveslot-net = { path = "crates/saveslot-net" }
 saveslot-sqlite = { path = "crates/saveslot-sqlite" }
 saveslot-mysql = { path = "crates/saveslot-mysql" }
+saveslot-duckdb = { path = "crates/saveslot-duckdb" }
 saveslot-model = { path = "crates/saveslot-model" }
 saveslot-sql = { path = "crates/saveslot-sql" }
 saveslot-lang = { path = "crates/saveslot-lang" }

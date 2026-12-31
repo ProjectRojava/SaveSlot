@@ -10,6 +10,10 @@ license.workspace = true
 name = "saveslot"
 path = "src/main.rs"
 
+[features]
+default = ["duckdb"]
+duckdb = ["saveslot-pg/duckdb"]
+
 [dependencies]
 saveslot-core.workspace = true
 saveslot-diagram.workspace = true

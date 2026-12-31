@@ -69,6 +69,37 @@ fn a_source_missing_from_the_model_is_read_from_the_server() {
             );
             continue;
         }
+        if t.engine == EngineKind::DuckDb {
+            let drop = [
+                "DROP MACRO IF EXISTS test_objsrc_double",
+                "DROP TYPE IF EXISTS test_objsrc_status",
+            ];
+            run_all(&t, &s, &drop);
+            run_all(
+                &t,
+                &s,
+                &[
+                    "CREATE TYPE test_objsrc_status AS ENUM ('new', 'done')",
+                    "CREATE MACRO test_objsrc_double(x) AS x * 2",
+                ],
+            );
+            let m = structure(&s, &t);
+            let text = source_on_demand(&t, &s, find(&m, "test_objsrc_status", ObjectKind::Type));
+            assert!(text.contains("AS ENUM ('new', 'done')"), "{text}");
+            let text =
+                source_on_demand(&t, &s, find(&m, "test_objsrc_double", ObjectKind::Function));
+            assert!(
+                text.contains("CREATE MACRO") && text.contains("test_objsrc_double"),
+                "{text}"
+            );
+            let gone = ObjectId::path([t.schema(), "function", "test_objsrc_gone", "()"]);
+            assert_eq!(
+                block_on(s.object_source(t.schema(), &gone)).expect("not an error"),
+                None
+            );
+            run_all(&t, &s, &drop);
+            continue;
+        }
         if matches!(t.engine, EngineKind::MySql | EngineKind::MariaDb) {
             run_all(
                 &t,

@@ -3,7 +3,7 @@
 //! everything else is refused, whatever the UI offers. The profile's host, proxy, TLS settings and
 //! password are never used.
 //!
-//! The dialect is only how the files are written. `is_sqlite` and `is_mysql_family` are false here,
+//! The dialect is only how the files are written. `is_embedded` and `is_mysql_family` are false here,
 //! so a read without an answer of its own ends in a query, which the actor refuses.
 
 use std::sync::atomic::AtomicU8;
@@ -247,8 +247,8 @@ async fn serve(
             Command::Load { ready, .. } => {
                 let _ = ready.send(Err(refused()));
             }
-            // Dropping the job drops its reply; `on_sqlite` and `on_mysql` refuse before this.
-            Command::Sqlite(_) | Command::MySql(_) => {}
+            // Dropping the job drops its reply; `on_embedded` and `on_mysql` refuse before this.
+            Command::Embedded(_) | Command::Sqlite(_) | Command::MySql(_) => {}
             Command::Close => break,
         }
     }

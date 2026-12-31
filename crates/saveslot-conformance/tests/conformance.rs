@@ -108,6 +108,11 @@ fn introspection_describes_the_fixture_table() {
                 "name text not null",
                 "qty bigint null",
             ],
+            saveslot_core::EngineKind::DuckDb => &[
+                "id INTEGER not null",
+                "name VARCHAR not null",
+                "qty INTEGER null",
+            ],
             _ => &[
                 "id integer not null",
                 "name text not null",
@@ -553,7 +558,12 @@ fn bound_values_reach_the_server_as_values_and_never_as_sql() {
         );
 
         // The same placeholder twice binds one value; NULL is bindable.
-        let sql = format!("SELECT id FROM {TABLE} WHERE id = $1 OR id = $1 + 1 ORDER BY id");
+        // DuckDB does not infer a parameter's type from the arithmetic it is in.
+        let next = match t.engine {
+            saveslot_core::EngineKind::DuckDb => "CAST($1 AS INTEGER) + 1",
+            _ => "$1 + 1",
+        };
+        let sql = format!("SELECT id FROM {TABLE} WHERE id = $1 OR id = {next} ORDER BY id");
         let r = run_bound(&s, &sql, &[Some("1")], &[]);
         assert_eq!(rows_of(&t, r, &sql), [["1"], ["2"]], "{n}");
         // MySQL and MariaDB spell it `<=>`; the edit planner's form is 16e's.

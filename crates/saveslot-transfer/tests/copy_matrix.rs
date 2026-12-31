@@ -4,7 +4,7 @@
 //! ways. Columns whose values cannot survive a pair unchanged are listed with the reason. Tables
 //! `phase13f_*`, dropped at the end.
 
-use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_conformance::{DUCKDB_LOADS, Target, block_on, exec, ok, targets, targets_skipping};
 use saveslot_core::load::{Creates, LoadSpec};
 use saveslot_core::row_diff::{DiffMatch, DiffSide, RowChange, diff_rows};
 use saveslot_core::table_copy::{
@@ -220,6 +220,10 @@ fn the_type_fixture_copies_between_every_pair_of_engines() {
         let index = format!("CREATE INDEX phase13f_src_t_idx ON {SOURCE} (t{prefix})");
         ok(src, &exec(&from, &index), &index);
         for dst in &all {
+            if dst.engine == EngineKind::DuckDb {
+                eprintln!("SKIP {} → DuckDB: {DUCKDB_LOADS}", src.name());
+                continue;
+            }
             let pair = format!("{} → {}", src.name(), dst.name());
             let to = dst.connect();
             dst.drop_table(&to, COPY);
@@ -278,7 +282,7 @@ fn the_type_fixture_copies_between_every_pair_of_engines() {
 
 #[test]
 fn replace_and_append_and_a_bad_row_under_each_policy() {
-    for t in targets() {
+    for t in targets_skipping(&[EngineKind::DuckDb], DUCKDB_LOADS) {
         // The source streams on one session while the other loads.
         let (s, w) = (t.connect(), t.connect());
         let name = t.name();

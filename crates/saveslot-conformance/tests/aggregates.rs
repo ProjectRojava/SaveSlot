@@ -3,7 +3,7 @@
 //! as text. SQLite has no decimals, so it gets integers there and its float `avg` is compared as a
 //! float. Table `phase12_agg`, dropped at the end.
 
-use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_conformance::{Target, block_on, exec, ok, targets_skipping};
 use saveslot_core::EngineKind;
 use saveslot_core::aggregate::{Stat, aggregate};
 use std::sync::Arc;
@@ -47,7 +47,10 @@ fn text(s: &Stat) -> Option<&str> {
 
 #[test]
 fn panel_aggregates_over_100k_numeric_cells_equal_the_servers() {
-    for t in targets() {
+    for t in targets_skipping(
+        &[EngineKind::DuckDb],
+        "typed categories arrive in DuckDB plan 2",
+    ) {
         let s = t.connect();
         t.drop_table(&s, TABLE);
         let sqlite = t.engine == EngineKind::Sqlite;

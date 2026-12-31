@@ -10,6 +10,8 @@
 //!   stopped on an error or was cancelled. Continuing inside one transaction puts each statement
 //!   behind a savepoint, because a failed statement aborts the whole transaction on PostgreSQL.
 //!
+//! Where there are no savepoints (DuckDB), that combination is refused before anything runs.
+//!
 //! MySQL and MariaDB commit by themselves at DDL, so a script with such a statement is refused as
 //! a single transaction before anything runs; `DELIMITER` lines are read by the splitter.
 //!
@@ -124,6 +126,22 @@ pub async fn run_script(
     if session.info().read_only {
         return Err(TransferError::Source(saveslot_core::CoreError::Invalid(
             "this connection is read-only, so a script cannot run on it".into(),
+        )));
+    }
+    // Continuing past an error inside one transaction undoes the failed statement with a
+    // savepoint (DuckDB has none, ADR-109).
+    if opts.single_transaction
+        && !opts.stop_on_error
+        && !session
+            .info()
+            .capabilities
+            .contains(Capabilities::SAVEPOINTS)
+    {
+        return Err(TransferError::Source(saveslot_core::CoreError::Invalid(
+            "this database has no savepoints, so a script that continues after an error cannot \
+             run as one transaction. Nothing ran; stop at the first error, or run it without a \
+             single transaction."
+                .into(),
         )));
     }
     let dialect = session.info().sql_dialect();

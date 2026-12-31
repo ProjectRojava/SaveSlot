@@ -2,7 +2,7 @@
 //! from the table and what depends on it writes the same statements as one filled from the whole
 //! schema, and two narrowed reads of an unchanged schema do not differ.
 
-use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets};
+use saveslot_conformance::{DUCKDB_DDL, MYSQL_FAMILY, Target, block_on, exec, ok, targets};
 use saveslot_core::EngineKind;
 use saveslot_model::{Level, SchemaModel};
 use saveslot_pg::SessionHandle;
@@ -79,6 +79,13 @@ fn a_form_filled_from_the_table_and_its_dependents_writes_what_the_whole_schema_
     for t in targets()
         .into_iter()
         .filter(|t| !MYSQL_FAMILY.contains(&t.engine))
+        .filter(|t| {
+            let duckdb = t.engine == EngineKind::DuckDb;
+            if duckdb {
+                eprintln!("SKIP DuckDB: {DUCKDB_DDL}");
+            }
+            !duckdb
+        })
     {
         let s = t.connect();
         let server = t.engine != EngineKind::Sqlite;
