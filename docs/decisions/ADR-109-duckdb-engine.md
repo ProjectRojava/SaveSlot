@@ -33,6 +33,7 @@ DuckDB is embedded, like SQLite, so ADR-018 is the model. The spike found four p
 12. A write conflict is `40001`: roll back and run the whole plan again, a bounded number of times. A duplicate key found at `COMMIT` is `23505` and is not retried. DuckDB runs in this process, so a refused `COMMIT` is a failure, never an ambiguous commit.
 13. **Row identity is the primary key, or a unique constraint on `NOT NULL` columns. Any other table is read-only**, with the reason shown.
 14. DuckDB's error types map to SQLSTATEs as in ADR-018, with DuckDB's type in the detail.
+15. **Nothing else commits while an apply runs.** DuckDB lets a `DELETE` remove a row that another session changed and committed after the transaction began, and lets an `UPDATE` go through on a row another deleted, so the optimistic checks alone would lose a change. Every writer is a session in this process, so one gate holds them: an apply has it alone, and a statement that can commit (anything but a query) shares it. Each side waits up to 10 seconds and then says so. The gate is let go between retries.
 
 ## Rejected
 
@@ -47,6 +48,8 @@ DuckDB is embedded, like SQLite, so ADR-018 is the model. The spike found four p
 - Changing a list value in a table that another table refers to fails with a false foreign key error. SaveSlot cannot avoid it; it shows the error, and the user docs explain it.
 - Remote files (`https://`, `s3://`) do not work.
 - **A statement can drop the lock.** Reading the database file as data (`read_csv`, `read_blob`, `read_json`, `read_parquet` on it) closes a second handle, so another program can then write to a file SaveSlot has open. Seen on macOS, also in a read-only session. `COPY … TO` the file is refused by DuckDB. See §3 for what SaveSlot refuses; what gets past it is still a risk.
+- While an edit is applied, a change in another tab waits, and an apply waits for one that is running.
+- A change another session has not committed yet is not protected: an apply can delete the row, and that session's `COMMIT` then succeeds with its change gone. DuckDB does this between any two sessions.
 - A file from a newer DuckDB is refused. DuckDB gives its storage version, not its release, so the message says that a newer DuckDB wrote it, not which one.
 - The spike's folder rule was tried only on macOS. On Windows every drive has to be allowed; the extension and lock tests run on all three platforms and decide.
 - Still open: size and build time on Linux and Windows, CI time, and `cargo deny`. The first CI run with the dependency answers them. If CI becomes too slow, reconsider the prebuilt library for CI only.

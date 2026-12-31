@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use duckdb::{Connection, InterruptHandle, params};
-use saveslot_core::duckdb::{Control, Statement, statements};
+use saveslot_core::duckdb::{Control, Shape, Statement, statements};
 use saveslot_core::{
     Cell, ConnectErrorKind, ConnectionProfile, CoreError, DbError, DuckDbOpenMode, EngineKind,
     ExecOptions, ExecResult, ResultSet, ServerInfo, StatementOutcome, StreamEvent, TlsState,
@@ -13,6 +13,7 @@ use saveslot_core::{
 
 use crate::config::{error, refused};
 use crate::deadline::Deadline;
+use crate::gate::{self, GATE};
 use crate::guard;
 use crate::registry::{self, Lease};
 use crate::text::{self, Done, Out, Part, duck_error};
@@ -70,6 +71,10 @@ impl Engine {
             }
         }
         Ok(engine)
+    }
+
+    pub(crate) fn connection(&self) -> &Connection {
+        self.lease.connection()
     }
 
     pub fn info(&self) -> &ServerInfo {
@@ -278,30 +283,10 @@ impl Engine {
         binds: &[Option<String>],
         out: &mut Out<'_>,
     ) -> Result<Done, DbError> {
-        let found = statements(sql);
-        let statement = match found.as_slice() {
-            [] => return Ok(done(String::new())),
-            [statement] => statement,
-            // DuckDB would run them all.
-            _ => return Err(error("42601", "Run one statement at a time.")),
-        };
-        if let Some(e) = refused(sql) {
-            return Err(e);
-        }
         let conn = self.lease.connection();
-        let reached =
-            guard::reached_file(conn, sql, statement, binds).map_err(|e| duck_error(&e, "", 0))?;
-        if let Some(file) = reached {
-            let name = file.file_name().unwrap_or_default().to_string_lossy();
-            return Err(error(
-                "55006",
-                &format!(
-                    "{name} is a database SaveSlot has open. Reading it as a file would drop \
-                     DuckDB's lock, and another program could then write to it. Query its tables \
-                     instead, or leave it out of the pattern."
-                ),
-            ));
-        }
+        let Some(statement) = permitted(conn, sql, binds)? else {
+            return Ok(done(String::new()));
+        };
         // DuckDB says a failed transaction was committed, and keeps nothing of it.
         if statement.control() == Some(Control::End)
             && statement.verb() != "ROLLBACK"
@@ -311,6 +296,17 @@ impl Engine {
             batch(conn, "ROLLBACK")?;
             return Ok(done("ROLLBACK".into()));
         }
+        // What is not a query may commit, which must not happen while an edit is applied.
+        let _pass = match statement.shape() {
+            Shape::Query => None,
+            _ => Some(GATE.commit(gate::WAIT).ok_or_else(|| {
+                error(
+                    "55P03",
+                    "An edit is being applied to a DuckDB database. Run this again when it has \
+                     finished.",
+                )
+            })?),
+        };
         if self.info.read_only {
             let deadline = self.deadline.as_ref();
             // Ending the transaction must not be interrupted: it would be left open.
@@ -319,13 +315,48 @@ impl Engine {
                     deadline.set(None);
                 }
             };
-            run_read_only(conn, statement, settle, || {
-                text::run(conn, sql, statement, binds, out)
+            run_read_only(conn, &statement, settle, || {
+                text::run(conn, sql, &statement, binds, out)
             })
         } else {
-            text::run(conn, sql, statement, binds, out)
+            text::run(conn, sql, &statement, binds, out)
         }
     }
+}
+
+/// What no way of running text gets past: more than one statement, fetching code, or reading an
+/// open database file. `None` when there is nothing to run.
+#[allow(clippy::result_large_err)]
+pub(crate) fn permitted(
+    conn: &Connection,
+    sql: &str,
+    binds: &[Option<String>],
+) -> Result<Option<Statement>, DbError> {
+    let mut found = statements(sql);
+    // DuckDB would run them all.
+    if found.len() > 1 {
+        return Err(error("42601", "Run one statement at a time."));
+    }
+    let Some(statement) = found.pop() else {
+        return Ok(None);
+    };
+    if let Some(e) = refused(sql) {
+        return Err(e);
+    }
+    let reached =
+        guard::reached_file(conn, sql, &statement, binds).map_err(|e| duck_error(&e, "", 0))?;
+    if let Some(file) = reached {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        return Err(error(
+            "55006",
+            &format!(
+                "{name} is a database SaveSlot has open. Reading it as a file would drop \
+                 DuckDB's lock, and another program could then write to it. Query its tables \
+                 instead, or leave it out of the pattern."
+            ),
+        ));
+    }
+    Ok(Some(statement))
 }
 
 fn done(tag: String) -> Done {

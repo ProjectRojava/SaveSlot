@@ -19,3 +19,14 @@ pub(crate) fn status(conn: &Connection) -> TxStatus {
         _ => TxStatus::Idle,
     }
 }
+
+/// Ends the transaction, if there is one. An interrupt is sent again until the session is idle, so
+/// one can land on the `ROLLBACK` itself.
+pub(crate) fn rollback(conn: &Connection) {
+    for _ in 0..3 {
+        if status(conn) == TxStatus::Idle {
+            return;
+        }
+        let _ = conn.execute_batch("ROLLBACK");
+    }
+}

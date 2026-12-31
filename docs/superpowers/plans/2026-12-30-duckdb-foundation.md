@@ -370,7 +370,7 @@ Decided while building it:
 **Interfaces:**
 - Produces: `Engine::apply(&mut self, plan: &EditPlan, opts: ApplyOptions) -> Result<ApplyOutcome, ApplyError>`; `Engine::run_schema(&mut self, statements: &[SchemaStatement], atomic: bool) -> Result<SchemaOutcome, SchemaError>`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```rust
 #[test] fn an_edit_of_every_type_is_applied_without_loss()
@@ -385,10 +385,16 @@ Decided while building it:
 #[test] fn a_failed_commit_rolls_back_and_is_never_ambiguous()
 ```
 
-- [ ] **Step 2: Run** `cargo test -p saveslot-duckdb --test apply`. Expected: FAIL.
-- [ ] **Step 3: Implement `apply`** on the pattern of `saveslot-sqlite/src/apply.rs` with plain `BEGIN`. For updates and deletes compare the driver's changed-row count with `expect_rows`; an insert runs as planned, because the planner already asks for its columns through `select_expr`. On `40001`, roll back and run the whole plan again up to `opts.max_attempts` with the backoff of `saveslot-mysql/src/apply.rs`, which the spike showed to be clean. Honour `opts.chaos` as MySQL does (SQLite ignores it). `run_schema` follows the SQLite one, without table rebuilds.
-- [ ] **Step 4: Run** the test again. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(duckdb): apply edits and schema changes in one transaction`
+- [x] **Step 2: Run** `cargo test -p saveslot-duckdb --test apply`. Expected: FAIL.
+- [x] **Step 3: Implement `apply`** on the pattern of `saveslot-sqlite/src/apply.rs` with plain `BEGIN`. For updates and deletes compare the driver's changed-row count with `expect_rows`; an insert runs as planned, because the planner already asks for its columns through `select_expr`. On `40001`, roll back and run the whole plan again up to `opts.max_attempts` with the backoff of `saveslot-mysql/src/apply.rs`, which the spike showed to be clean. Honour `opts.chaos` as MySQL does (SQLite ignores it). `run_schema` follows the SQLite one, without table rebuilds.
+- [x] **Step 4: Run** the test again. Expected: PASS.
+- [x] **Step 5: Commit** `feat(duckdb): apply edits and schema changes in one transaction`
+
+Decided while building it:
+- DuckDB misses delete-against-update and update-against-delete conflicts, so `gate.rs` keeps every commit out while an apply runs (ADR-109 §15). **`apply` and `run_schema` can wait up to 10 seconds, so Task 7 runs them on the session's thread like any statement; a cancel sent while they wait only takes effect once they start.**
+- With the gate, another SaveSlot session cannot make an apply's `COMMIT` fail. A key another session committed is refused at the `INSERT`; the commit path is tested inside the crate, without the gate.
+- `Chaos::KillBeforeCommit` does nothing, as for SQLite: there is no connection to kill.
+- `run_schema` ignores `Placement` (only SQLite's table rebuilds use it) and refuses `must_return_nothing`. Each statement is checked as a typed one is, all before the first runs.
 
 ---
 

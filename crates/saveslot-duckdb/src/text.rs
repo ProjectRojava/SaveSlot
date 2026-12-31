@@ -49,11 +49,11 @@ pub(crate) fn run(
     }
 }
 
-struct Text<'a> {
-    conn: &'a Connection,
-    /// The user's text, which errors point into.
-    sql: &'a str,
-    binds: &'a [Option<String>],
+pub(crate) struct Text<'a> {
+    pub(crate) conn: &'a Connection,
+    /// The text that errors point into.
+    pub(crate) sql: &'a str,
+    pub(crate) binds: &'a [Option<String>],
 }
 
 impl Text<'_> {
@@ -104,7 +104,11 @@ impl Text<'_> {
 
     /// Reads a whole result at once: what changes data has then changed all of it.
     #[allow(clippy::result_large_err)]
-    fn all(&self, run: &str, prefix: usize) -> Result<(Vec<String>, Vec<Vec<Cell>>), DbError> {
+    pub(crate) fn all(
+        &self,
+        run: &str,
+        prefix: usize,
+    ) -> Result<(Vec<String>, Vec<Vec<Cell>>), DbError> {
         let mut prepared = self.prepare(run, prefix)?;
         let values = self.values(&prepared);
         let batches = prepared
@@ -249,16 +253,22 @@ impl Text<'_> {
         Ok(Done::Rows)
     }
 
+    /// Runs a statement without rows, and says how many it changed.
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn changed(&self, run: &str) -> Result<u64, DbError> {
+        let mut prepared = self.prepare(run, 0)?;
+        let values = self.values(&prepared);
+        let changed = prepared
+            .execute(params_from_iter(values))
+            .map_err(|e| self.failed(&e, 0))?;
+        Ok(u64::try_from(changed).unwrap_or_default())
+    }
+
     /// A statement without rows. `tag_from` starts with the word the tag is made of.
     #[allow(clippy::result_large_err)]
     fn command(&self, body: &str, tag_from: &str, counts: bool) -> Result<Done, DbError> {
         let affected = if counts || !self.binds.is_empty() {
-            let mut prepared = self.prepare(body, 0)?;
-            let values = self.values(&prepared);
-            let changed = prepared
-                .execute(params_from_iter(values))
-                .map_err(|e| self.failed(&e, 0))?;
-            u64::try_from(changed).unwrap_or_default()
+            self.changed(body)?
         } else {
             // Unprepared: a pragma that stands for several statements is prepared by running all
             // but the last.
