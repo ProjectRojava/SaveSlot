@@ -1694,9 +1694,10 @@ fn the_duckdb_form_offers_in_memory_and_drops_it_for_sqlite(cx: &mut TestAppCont
 fn a_long_connection_error_wraps_inside_the_window(cx: &mut TestAppContext) {
     let _store = setup(cx);
     let dir = tempfile::tempdir().unwrap();
-    // Not a database, and the error repeats its path.
-    let folder = "a long folder name ".repeat(12);
-    let folder = dir.path().join(&folder).join(&folder);
+    // Not a database, and the error repeats its path. The folder keeps the whole path within what
+    // Windows allows, and does not end in a space, which Windows drops.
+    let folder = "a long folder name ".repeat(9);
+    let folder = dir.path().join(folder.trim_end());
     std::fs::create_dir_all(&folder).unwrap();
     let file = folder.join("phase19.sqlite");
     std::fs::write(&file, "not a database ".repeat(1000)).unwrap();

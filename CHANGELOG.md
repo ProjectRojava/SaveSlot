@@ -47,7 +47,8 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - New crate `saveslot-duckdb` (`duckdb` 1.20001.0, built from source): one open database per file, shared by its sessions, which never download or load extensions, hold read-only sessions to reading and refuse statements that read an open database file. It runs, streams, times out and cancels statements, with every value as DuckDB writes it, and applies edits and schema changes in one transaction. The `.deb` now asks for `libstdc++6` and `libgcc-s1`.
 - DuckDB connections open, with the explorer, queries and edits, and pass the shared driver tests. A schema is read in one pass, and a script that continues after errors is refused as one transaction, as DuckDB has no savepoints.
 - The connection form offers DuckDB with its own icon (ADR-088), and only offers recent files the chosen database can open. SQLite and DuckDB sessions share one loop. The status bar leaves out **Local file** for a database in memory.
-- Updated `zbus` (to 5.19.2 and 6.11.0) and `zvariant` (to 5.15.2), which fix RUSTSEC-2026-0740 and RUSTSEC-2026-0741 (Linux).
+- Updated `zbus` (to 5.19.3 and 6.12.0) and `zvariant` (to 5.15.2), which fix RUSTSEC-2026-0740, RUSTSEC-2026-0741 and RUSTSEC-2026-0752 (Linux).
+- The long connection error test stays within Windows' path rules.
 - The completion timing test allows for a slow CI runner.
 - The refusal of statements that read an open DuckDB file, and its tests, handle Windows paths.
 
