@@ -1263,6 +1263,14 @@ impl ConnectionManager {
         self.test_cancel.as_ref().map(|c| c.0.clone())
     }
 
+    #[cfg(test)]
+    pub fn show_failure_details_for_test(&mut self, cx: &mut Context<Self>) {
+        if let Some(f) = self.failure.as_mut() {
+            f.show_details = true;
+        }
+        cx.notify();
+    }
+
     // Only the unix-gated password-command UI tests read this.
     #[cfg(all(test, unix))]
     pub fn failure_details_for_test(&self) -> String {
@@ -1481,7 +1489,11 @@ impl Render for ConnectionManager {
                 )
                 .child(Label::new(f.hint.clone()).text_size(ui::text::SM));
             if f.show_details {
-                b = b.child(ui::caption(f.details.clone(), cx));
+                b = b.child(
+                    div()
+                        .debug_selector(|| "failure-details".into())
+                        .child(ui::caption(f.details.clone(), cx)),
+                );
             }
             body = body.child(
                 strip(cx.theme().danger, cx)
@@ -1491,7 +1503,8 @@ impl Render for ConnectionManager {
                         crate::anim::Art::Error,
                         1,
                     ))
-                    .child(b.flex_1())
+                    // Without a zero minimum a long message sets the width and runs off the window.
+                    .child(b.flex_1().min_w_0())
                     .child(
                         Button::new("toggle-details")
                             .small()

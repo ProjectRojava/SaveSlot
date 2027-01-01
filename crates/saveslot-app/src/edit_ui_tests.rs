@@ -1021,3 +1021,32 @@ fn applying_changes_is_one_action_with_the_re_read(cx: &mut TestAppContext) {
         "drop table if exists phase16_apply_timing",
     );
 }
+
+/// Enter and F2 also edit the selected cell. Pressed inside the editor they must not open it again,
+/// which would put the stored value back over the typed one, or open another cell's editor after an
+/// arrow key has moved the selection.
+#[gpui_kit::test]
+fn enter_in_the_cell_editor_keeps_what_was_typed(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let (c, d, t) = open_sqlite_table(
+        cx,
+        dir.path(),
+        "phase19_enter",
+        "CREATE TABLE phase19_enter (id INTEGER PRIMARY KEY, note TEXT); INSERT INTO phase19_enter VALUES (1, 'one'), (2, 'two')",
+    );
+    wait_for(cx, "rows", |cx| val(cx, &t, 0, 1).is_some());
+    cx.update_window(c.window, |_, w, _| w.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    begin(cx, &c, &d, &t, 0, 1);
+    cx.update_window(c.window, |_, w, cx| w.render_frame(cx))
+        .unwrap();
+    cx.simulate_input(c.window, "Z");
+    crate::keymap_ui_tests::tap(cx, c.window, "f2");
+    crate::keymap_ui_tests::tap(cx, c.window, "down");
+    crate::keymap_ui_tests::tap(cx, c.window, "enter");
+    cx.run_until_parked();
+    assert_eq!(cv(cx, &t, 0, 1), Some(("oneZ".into(), EditState::Modified)));
+    assert_eq!(t.read_with(cx, |t, _| t.delegate().editing_cell()), None);
+}

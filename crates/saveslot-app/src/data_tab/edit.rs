@@ -85,6 +85,11 @@ impl DataTab {
         let (Some(table), Some((row, col))) = (self.table().cloned(), self.cursor_cell(cx)) else {
             return;
         };
+        // Enter goes to the text field of an open editor and then on to the grid, which would open
+        // the editor again with the stored value and lose what was typed. F2 would do the same.
+        if table.read(cx).delegate().editing_cell().is_some() {
+            return;
+        }
         if table.read(cx).delegate().is_virtual_col(col) {
             return self.inspect(window, cx);
         }

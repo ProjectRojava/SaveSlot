@@ -1657,6 +1657,55 @@ fn a_new_sqlite_file_connection_opens_the_main_window_and_lists_its_tables(
     assert!(has_label(&rows(cx, &c), "main"));
 }
 
+/// The end of a long connection error often says what to do, so it must not be cut off.
+#[gpui_kit::test]
+fn a_long_connection_error_wraps_inside_the_window(cx: &mut TestAppContext) {
+    let _store = setup(cx);
+    let dir = tempfile::tempdir().unwrap();
+    // Not a database, and the error repeats its path.
+    let folder = "a long folder name ".repeat(12);
+    let folder = dir.path().join(&folder).join(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("phase19.sqlite");
+    std::fs::write(&file, "not a database ".repeat(1000)).unwrap();
+    let (window, view) = open(cx);
+    let manager = view.read_with(cx, |v, _| v.connections.clone());
+    cx.update_window(window, |_, w, cx| {
+        manager.update(cx, |m, cx| m.new_connection(w, cx))
+    })
+    .unwrap();
+    let form = manager
+        .read_with(cx, |m, _| m.form())
+        .expect("form is open");
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            f.set_engine_for_test(EngineKind::Sqlite, w, cx);
+            let mut v = f.values(cx);
+            v.file_path = file.to_string_lossy().into_owned();
+            f.set_values(&v, w, cx);
+        })
+    })
+    .unwrap();
+    form.update(cx, |f, cx| f.save(cx));
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        manager.update(cx, |m, cx| m.connect_selected(w, cx))
+    })
+    .unwrap();
+    wait_for(cx, "the refusal", |cx| {
+        manager.read_with(cx, |m, _| m.failure_title().is_some())
+    });
+    manager.update(cx, |m, cx| m.show_failure_details_for_test(cx));
+    let mut vcx = gpui_kit::VisualTestContext::from_window(window, cx);
+    vcx.update(|w, _| w.refresh());
+    vcx.run_until_parked();
+    let details = vcx
+        .debug_bounds("failure-details")
+        .expect("the details are drawn");
+    let width = vcx.update(|w, _| w.viewport_size().width);
+    assert!(details.right() <= width, "{details:?} in {width:?}");
+}
+
 #[gpui_kit::test]
 fn the_folder_field_offers_existing_folders(cx: &mut TestAppContext) {
     setup(cx);

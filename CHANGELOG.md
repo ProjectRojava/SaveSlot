@@ -16,6 +16,8 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Fixed
 
+- A long reason for a failed connection wraps inside the connections window instead of being cut off.
+- Pressing Enter or F2 while editing a cell in a table keeps what you typed, instead of putting the old value back.
 - **Commit and close** keeps the tab open when the commit fails or is not confirmed, and says so. Before, the changes could be lost without a word.
 - When SaveSlot asks about an open transaction, Enter cancels instead of rolling back.
 - A transaction that has already failed is no longer offered **Commit and close**.
