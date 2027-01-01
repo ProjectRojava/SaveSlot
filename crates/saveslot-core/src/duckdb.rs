@@ -774,6 +774,7 @@ mod tests {
         assert_eq!(
             EngineKind::DuckDb.capabilities(),
             C::LOCAL_FILE
+                | C::IN_MEMORY
                 | C::TRANSACTIONS
                 | C::MULTIPLE_DATABASES
                 | C::SCHEMAS

@@ -445,13 +445,23 @@ Decided while building it:
 
 **Interfaces:** Consumes `DuckDbSettings`, `DuckDbOpenMode`, `file_path()`.
 
-- [ ] **Step 1: Write the failing tests**: a DuckDB form builds a file profile and ignores the server fields; **In memory** hides the file field and saves no path; the four open modes round-trip; picking a file fills the empty name; UI test: connect to a temporary file, open a table, edit a cell, review, apply, and read the new value back.
-- [ ] **Step 2: Run** `cargo test -p saveslot-app duckdb`. Expected: FAIL.
-- [ ] **Step 3: Implement.** *Database type* gains **DuckDB file**. Open modes: *Read and write*, *Read only*, *Create if missing*, *In memory*. Under *In memory*: "The data is gone when you disconnect." File name hint: `database.duckdb`. The SQLite journal and foreign key fields stay hidden, by capability. The icon has a line and a pixel drawing (ADR-088) that pass the 3:1 palette test.
-- [ ] **Step 4: Check it in the running app**, in a light and a dark theme: create a file, run `CREATE TABLE`, browse, edit, cancel a long query, and open the same file in a second program to see the message. Say in the report what was not seen.
-- [ ] **Step 5: Run everything**: `cargo fmt --all`, clippy, `./scripts/check-deps.sh`, `cargo test --workspace` with the server variables set. Expected: PASS. Then `./scripts/trim-target.sh`.
-- [ ] **Step 6: Changelog**, under `Added`: "Open DuckDB files, or a DuckDB database in memory: browse, edit and query them." Under `### Internal`: the crate, the dependency, ADR-109 and the shared loop for embedded engines.
-- [ ] **Step 7: Commit** `feat(app): connect to DuckDB`
+- [x] **Step 1: Write the failing tests**: a DuckDB form builds a file profile and ignores the server fields; **In memory** hides the file field and saves no path; the four open modes round-trip; picking a file fills the empty name; UI test: connect to a temporary file, open a table, edit a cell, review, apply, and read the new value back.
+- [x] **Step 2: Run** `cargo test -p saveslot-app duckdb`. Expected: FAIL.
+- [x] **Step 3: Implement.** *Database type* gains **DuckDB file**. Open modes: *Read and write*, *Read only*, *Create if missing*, *In memory*. Under *In memory*: "The data is gone when you disconnect." File name hint: `database.duckdb`. The SQLite journal and foreign key fields stay hidden, by capability. The icon has a line and a pixel drawing (ADR-088) that pass the 3:1 palette test.
+- [x] **Step 4: Check it in the running app**, in a light and a dark theme: create a file, run `CREATE TABLE`, browse, edit, cancel a long query, and open the same file in a second program to see the message. Say in the report what was not seen.
+- [x] **Step 5: Run everything**: `cargo fmt --all`, clippy, `./scripts/check-deps.sh`, `cargo test --workspace` with the server variables set. Expected: PASS. Then `./scripts/trim-target.sh`.
+- [x] **Step 6: Changelog**, under `Added`: "Open DuckDB files, or a DuckDB database in memory: browse, edit and query them." Under `### Internal`: the crate, the dependency, ADR-109 and the shared loop for embedded engines.
+- [x] **Step 7: Commit** `feat(app): connect to DuckDB`
+
+Decided while building it:
+- The open mode is the form's own `FileMode`, and the offered modes come from the layout. `Capabilities::IN_MEMORY` and `EngineKind::default_file_name` keep the form from asking which engine it has.
+- The third mode reads **Create the file if missing**, as for SQLite.
+- Recent files are one list, so each engine's form filters it by extension (`.duckdb`/`.ddb` are DuckDB's, `.db` is both).
+- The details panel showed a database in memory as a server; it now says "in memory". The empty start screen now names DuckDB. `connect.rs` needed no change.
+- Step 4 was done on a macOS test build. Dark theme: the start screen, the DuckDB form and its four open modes, the **In memory** note, saving and connecting with a new file, `CREATE TABLE` and `INSERT`, the explorer picking up the table, its rows with types, NULLs and lists, editing and applying a cell, cancelling a long query, and a second copy refused while the first had the file open. Light theme: the connections list and details, and a query on a database in memory. Not seen: the form and the table editor in the light theme, Linux, Windows.
+- Found and fixed in step 4, each with a test: Enter or F2 in a cell editor put the old value back (also in 0.10.0's code); a long connection error ran off the window; the status bar called a database in memory **Local file** (this last one not looked at again in the window).
+- Found in step 4, for later plans: the editor marks DuckDB list literals (`['a']`, `[]`) as syntax errors though they run (plan 4); a query result from one table is read-only with the reason "no column comes from a table" (plan 2); the lock refusal is only shown under **Details** (plan 5).
+- Step 5 ran without the server variables (none are set on this Mac): the server tests skipped.
 
 ---
 

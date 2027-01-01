@@ -51,6 +51,18 @@ impl EngineKind {
         Self::ALL.into_iter().find(|e| e.display_name() == name)
     }
 
+    /// The name a new database file is offered under; `None` for a server engine.
+    pub fn default_file_name(self) -> Option<&'static str> {
+        match self {
+            EngineKind::Sqlite => Some("database.sqlite"),
+            EngineKind::DuckDb => Some("database.duckdb"),
+            EngineKind::Postgres
+            | EngineKind::Cockroach
+            | EngineKind::MySql
+            | EngineKind::MariaDb => None,
+        }
+    }
+
     /// Engines reached over the network (host, port, TLS, proxies, passwords).
     pub fn is_networked(self) -> bool {
         self.capabilities().contains(Capabilities::NETWORK)
@@ -174,6 +186,7 @@ impl EngineKind {
             // No savepoints: any error aborts the transaction (ADR-109).
             EngineKind::DuckDb => {
                 C::LOCAL_FILE
+                    | C::IN_MEMORY
                     | C::TRANSACTIONS
                     | C::MULTIPLE_DATABASES
                     | C::SCHEMAS
@@ -348,6 +361,8 @@ impl Capabilities {
     /// A row the engine refuses leaves the open transaction usable, so rows can be loaded one by
     /// one without savepoints (SQLite).
     pub const ROW_ERRORS_KEEP_TRANSACTION: Self = Self(1 << 64);
+    /// The database can also be held in memory, with no file.
+    pub const IN_MEMORY: Self = Self(1 << 65);
 
     /// What a folder of DDL files read in `dialect` offers: its structure and nothing more.
     pub const fn ddl_folder(dialect: EngineKind) -> Self {
@@ -435,6 +450,26 @@ mod tests {
         assert!(!EngineKind::MySql.capabilities().contains(C::TLS_VERIFY_CA));
         let lite = EngineKind::Sqlite.capabilities();
         assert!(!lite.contains(C::LOCAL_SOCKET) && !lite.contains(C::PGPASS_FILE));
+    }
+
+    #[test]
+    fn a_file_engine_names_a_new_file_and_only_duckdb_offers_memory() {
+        assert_eq!(
+            EngineKind::Sqlite.default_file_name(),
+            Some("database.sqlite")
+        );
+        assert_eq!(
+            EngineKind::DuckDb.default_file_name(),
+            Some("database.duckdb")
+        );
+        assert_eq!(EngineKind::Postgres.default_file_name(), None);
+        for engine in EngineKind::ALL {
+            assert_eq!(
+                engine.capabilities().contains(Capabilities::IN_MEMORY),
+                engine == EngineKind::DuckDb,
+                "{engine:?}"
+            );
+        }
     }
 
     #[test]

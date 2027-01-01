@@ -8,7 +8,7 @@ Every networked engine showed the same database cylinder, so a list of connectio
 
 ## Decision
 
-1. **Original drawings, not vendor logos.** A creature or object each product is known by: elephant (PostgreSQL), cockroach (CockroachDB), feather (SQLite), dolphin (MySQL), seal (MariaDB). The logos are trademarks with rules on changing them, and redrawing them in pixels would be a change. The colours start from the brands' colours; the shapes are ours.
+1. **Original drawings, not vendor logos.** A creature or object each product is known by: elephant (PostgreSQL), cockroach (CockroachDB), feather (SQLite), dolphin (MySQL), seal (MariaDB), duck (DuckDB, added in v0.11). The logos are trademarks with rules on changing them, and redrawing them in pixels would be a change. The colours start from the brands' colours; the shapes are ours.
 2. **Two drawings each.** Pixels (12 x 12 cells on the 24-unit grid) for the pixel themes and 2-unit lines, to sit beside Lucide, for the others. The icon resolver of ADR-081 picks one, so call sites do not ask about the theme.
 3. **Brand colours, one shade for dark and one for light themes.** They are moved lighter or darker until they have 3:1 contrast with the page, panels, bars and tiles of every built-in theme; a test checks this. A user's theme file is not checked.
 4. **A second colour is a second drawing.** GPUI paints an SVG in one colour, so MySQL's orange wave is a layer over the dolphin. Rejected: full-colour images, which would need a file per theme mode and blur between sizes.

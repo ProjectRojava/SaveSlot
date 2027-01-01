@@ -8,23 +8,105 @@ use saveslot_core::{
     EnvTag, SqliteOpenMode, SqliteSettings, TlsMode, dialect_for, is_local_host, is_socket_path,
 };
 
-/// How a SQLite file is opened, in the order the form lists them.
-pub const OPEN_MODES: [&str; 3] = ["Read and write", "Read only", "Create the file if missing"];
+/// How a database file is opened, in the order the form lists them. The last is for an engine that
+/// can also hold a database in memory.
+pub const OPEN_MODES: [&str; 4] = [
+    "Read and write",
+    "Read only",
+    "Create the file if missing",
+    "In memory",
+];
 
-pub fn open_mode_name(m: SqliteOpenMode) -> &'static str {
-    match m {
-        SqliteOpenMode::ReadWrite => OPEN_MODES[0],
-        SqliteOpenMode::ReadOnly => OPEN_MODES[1],
-        SqliteOpenMode::Create => OPEN_MODES[2],
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FileMode {
+    #[default]
+    ReadWrite,
+    ReadOnly,
+    Create,
+    Memory,
+}
+
+impl From<SqliteOpenMode> for FileMode {
+    fn from(m: SqliteOpenMode) -> Self {
+        match m {
+            SqliteOpenMode::ReadWrite => Self::ReadWrite,
+            SqliteOpenMode::ReadOnly => Self::ReadOnly,
+            SqliteOpenMode::Create => Self::Create,
+        }
     }
 }
 
-pub fn open_mode_from_name(name: &str) -> SqliteOpenMode {
-    match OPEN_MODES.iter().position(|n| *n == name) {
-        Some(1) => SqliteOpenMode::ReadOnly,
-        Some(2) => SqliteOpenMode::Create,
-        _ => SqliteOpenMode::ReadWrite,
+impl From<FileMode> for SqliteOpenMode {
+    /// The form offers SQLite no database in memory.
+    fn from(m: FileMode) -> Self {
+        match m {
+            FileMode::ReadWrite | FileMode::Memory => Self::ReadWrite,
+            FileMode::ReadOnly => Self::ReadOnly,
+            FileMode::Create => Self::Create,
+        }
     }
+}
+
+impl From<DuckDbOpenMode> for FileMode {
+    fn from(m: DuckDbOpenMode) -> Self {
+        match m {
+            DuckDbOpenMode::ReadWrite => Self::ReadWrite,
+            DuckDbOpenMode::ReadOnly => Self::ReadOnly,
+            DuckDbOpenMode::Create => Self::Create,
+            DuckDbOpenMode::Memory => Self::Memory,
+        }
+    }
+}
+
+impl From<FileMode> for DuckDbOpenMode {
+    fn from(m: FileMode) -> Self {
+        match m {
+            FileMode::ReadWrite => Self::ReadWrite,
+            FileMode::ReadOnly => Self::ReadOnly,
+            FileMode::Create => Self::Create,
+            FileMode::Memory => Self::Memory,
+        }
+    }
+}
+
+pub fn open_mode_name(m: FileMode) -> &'static str {
+    let [read_write, read_only, create, memory] = OPEN_MODES;
+    match m {
+        FileMode::ReadWrite => read_write,
+        FileMode::ReadOnly => read_only,
+        FileMode::Create => create,
+        FileMode::Memory => memory,
+    }
+}
+
+pub fn open_mode_from_name(name: &str) -> FileMode {
+    match OPEN_MODES.iter().position(|n| *n == name) {
+        Some(1) => FileMode::ReadOnly,
+        Some(2) => FileMode::Create,
+        Some(3) => FileMode::Memory,
+        _ => FileMode::ReadWrite,
+    }
+}
+
+/// The recent files an engine's form offers. The engines share one list, so it goes by the name:
+/// `.duckdb` and `.ddb` files are DuckDB's, and `.db` is used by both.
+pub fn recent_files_for(engine: EngineKind, files: &[PathBuf]) -> Vec<PathBuf> {
+    files
+        .iter()
+        .filter(|path| {
+            let extension = path
+                .extension()
+                .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            let duck = extension == "duckdb" || extension == "ddb";
+            if engine == EngineKind::DuckDb {
+                duck || extension == "db"
+            } else {
+                !duck
+            }
+        })
+        .cloned()
+        .collect()
 }
 
 /// The password source choices, in the order the form lists them.
@@ -131,8 +213,10 @@ pub fn route_name(t: &saveslot_core::Transport) -> &'static str {
 pub struct FormLayout {
     /// Host, port, user and password, plus the Security and Proxy tabs.
     pub server_fields: bool,
-    /// The SQLite file and its open mode.
+    /// The database file and its open mode.
     pub file_field: bool,
+    /// The open modes, in the order the form lists them.
+    pub open_modes: Vec<&'static str>,
     pub socket_field: bool,
     /// Lock and idle-in-transaction timeouts, application name, `SET` lines, startup script.
     pub pg_session_fields: bool,
@@ -156,9 +240,14 @@ impl FormLayout {
             // After the sources every engine has, before the two that need a detail field.
             auth_sources.insert(auth_sources.len() - 2, MY_CNF_SOURCE);
         }
+        let mut open_modes = OPEN_MODES.to_vec();
+        if !caps.contains(Capabilities::IN_MEMORY) {
+            open_modes.truncate(3);
+        }
         Self {
             server_fields,
             file_field: caps.contains(Capabilities::LOCAL_FILE),
+            open_modes,
             socket_field: caps.contains(Capabilities::LOCAL_SOCKET),
             pg_session_fields: caps.contains(Capabilities::PG_SESSION_SETTINGS),
             statement_timeout: server_fields && caps.contains(Capabilities::STATEMENT_TIMEOUT),
@@ -176,6 +265,7 @@ impl FormLayout {
         Self {
             server_fields: false,
             file_field: false,
+            open_modes: Vec::new(),
             socket_field: false,
             pg_session_fields: false,
             statement_timeout: false,
@@ -278,9 +368,9 @@ pub struct FormValues {
     /// Postgres stands for both PostgreSQL-wire engines (CockroachDB is detected on connect) and
     /// MySql for MySQL and MariaDB (the flavour is read from the server's version).
     pub engine: EngineKind,
-    /// SQLite: the database file and how to open it.
+    /// SQLite and DuckDB: the database file and how to open it.
     pub file_path: String,
-    pub open_mode: SqliteOpenMode,
+    pub open_mode: FileMode,
     /// MySQL and MariaDB: a socket file or named pipe on this computer, instead of host and port.
     pub socket: String,
     pub name: String,
@@ -375,7 +465,11 @@ impl FormValues {
                 .file_path()
                 .map(|path| path.to_string_lossy().into_owned())
                 .unwrap_or_default(),
-            open_mode: p.sqlite.as_ref().map(|s| s.open_mode).unwrap_or_default(),
+            open_mode: match (&p.sqlite, &p.duckdb) {
+                (Some(s), _) => s.open_mode.into(),
+                (None, Some(d)) => d.open_mode.into(),
+                (None, None) => FileMode::default(),
+            },
             socket: if is_socket_path(&p.host) {
                 p.host.clone()
             } else {
@@ -576,6 +670,12 @@ impl FormValues {
         Ok(p)
     }
 
+    /// A database in memory has no file to name.
+    pub fn shows_file_path(&self) -> bool {
+        self.open_mode != FileMode::Memory
+            || !self.engine.capabilities().contains(Capabilities::IN_MEMORY)
+    }
+
     /// A DDL folder: the folder and how to read it, with name, folder in the list and colour.
     fn to_ddl_profile(
         &self,
@@ -634,9 +734,15 @@ impl FormValues {
     /// folder, colour, read-only, startup script). Server, TLS, route and password fields are
     /// ignored.
     fn to_file_profile(&self, base: &ConnectionProfile) -> Result<ConnectionProfile, CoreError> {
-        let path = PathBuf::from(self.file_path.trim());
+        // A path typed before "In memory" was chosen is not saved.
+        let path = if self.shows_file_path() {
+            PathBuf::from(self.file_path.trim())
+        } else {
+            PathBuf::new()
+        };
         let mut p = base.clone();
         p.name = match self.name.trim() {
+            "" if !self.shows_file_path() => "In memory".into(),
             // An unnamed file connection is named after the file.
             "" => path
                 .file_name()
@@ -649,20 +755,20 @@ impl FormValues {
         p.engine = self.engine;
         if self.engine == EngineKind::DuckDb {
             p.sqlite = None;
-            // The form has no open modes of DuckDB's yet: the profile keeps its own.
-            let settings = p.duckdb.get_or_insert_with(|| DuckDbSettings::new(""));
-            if settings.open_mode != DuckDbOpenMode::Memory {
-                settings.path = path;
-            }
+            let settings = DuckDbSettings {
+                path,
+                open_mode: self.open_mode.into(),
+            };
             p.database = settings.database_name();
-            p.read_only = self.read_only || settings.open_mode == DuckDbOpenMode::ReadOnly;
+            p.read_only = self.read_only || self.open_mode == FileMode::ReadOnly;
+            p.duckdb = Some(settings);
         } else {
             p.duckdb = None;
             let settings = p.sqlite.get_or_insert_with(|| SqliteSettings::new(""));
             settings.path = path;
-            settings.open_mode = self.open_mode;
+            settings.open_mode = self.open_mode.into();
             p.database = "main".into();
-            p.read_only = self.read_only || self.open_mode == SqliteOpenMode::ReadOnly;
+            p.read_only = self.read_only || self.open_mode == FileMode::ReadOnly;
         }
         p.ddl = None;
         p.auth = AuthMethod::None;
@@ -991,7 +1097,7 @@ mod tests {
         f.port = "not a port".into();
         // The file does not exist yet: only the create mode accepts that.
         assert!(f.to_profile(&base).is_err());
-        f.open_mode = SqliteOpenMode::Create;
+        f.open_mode = FileMode::Create;
         let p = f.to_profile(&base).unwrap();
         assert_eq!(p.engine, EngineKind::Sqlite);
         assert_eq!(
@@ -1005,7 +1111,7 @@ mod tests {
         );
         let back = FormValues::from_profile(&p);
         assert_eq!(back.engine, EngineKind::Sqlite);
-        assert_eq!(back.open_mode, SqliteOpenMode::Create);
+        assert_eq!(back.open_mode, FileMode::Create);
         assert_eq!(back.file_path, f.file_path);
 
         f.read_only = true;
@@ -1014,7 +1120,7 @@ mod tests {
             "read-only cannot create the file"
         );
         std::fs::write(&file, b"").unwrap();
-        f.open_mode = SqliteOpenMode::ReadOnly;
+        f.open_mode = FileMode::ReadOnly;
         f.read_only = false;
         assert!(f.to_profile(&base).unwrap().read_only);
     }
@@ -1040,9 +1146,10 @@ mod tests {
     #[test]
     fn open_mode_names_round_trip() {
         for m in [
-            SqliteOpenMode::ReadWrite,
-            SqliteOpenMode::ReadOnly,
-            SqliteOpenMode::Create,
+            FileMode::ReadWrite,
+            FileMode::ReadOnly,
+            FileMode::Create,
+            FileMode::Memory,
         ] {
             assert_eq!(open_mode_from_name(open_mode_name(m)), m);
         }
@@ -1345,6 +1452,91 @@ mod tests {
             let lite = form.to_profile(&p).unwrap();
             assert!(lite.duckdb.is_none() && lite.sqlite.is_some());
         }
+    }
+
+    #[test]
+    fn a_duckdb_form_builds_a_file_profile_and_ignores_the_server_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sales.duckdb");
+        let base = ConnectionProfile::new("");
+        let mut f = FormValues::from_profile(&base);
+        f.engine = EngineKind::DuckDb;
+        f.file_path = file.to_string_lossy().into_owned();
+        f.port = "not a port".into();
+        // The file does not exist yet: only the create mode accepts that.
+        assert!(f.to_profile(&base).is_err());
+        f.open_mode = FileMode::Create;
+        let p = f.to_profile(&base).unwrap();
+        assert_eq!(p.engine, EngineKind::DuckDb);
+        assert_eq!(
+            p.name, "sales.duckdb",
+            "an unnamed file connection is named after the file"
+        );
+        assert_eq!(p.auth, AuthMethod::None);
+        assert_eq!(p.database, "sales");
+        assert_eq!(p.file_path(), Some(file.as_path()));
+        assert!(p.sqlite.is_none());
+    }
+
+    #[test]
+    fn a_duckdb_database_in_memory_has_no_file_and_saves_no_path() {
+        let base = ConnectionProfile::new("");
+        let mut f = FormValues::from_profile(&base);
+        f.engine = EngineKind::DuckDb;
+        f.file_path = "/typed/before/choosing.duckdb".into();
+        assert!(f.shows_file_path());
+        f.open_mode = FileMode::Memory;
+        assert!(!f.shows_file_path());
+        let p = f.to_profile(&base).unwrap();
+        assert_eq!(p.name, "In memory");
+        assert_eq!(p.duckdb, Some(DuckDbSettings::in_memory()));
+        assert_eq!(p.database, "memory");
+        assert_eq!(FormValues::from_profile(&p).open_mode, FileMode::Memory);
+    }
+
+    #[test]
+    fn the_duckdb_open_modes_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sales.duckdb");
+        std::fs::write(&file, "").unwrap();
+        let base = ConnectionProfile::new("x");
+        let mut f = FormValues::from_profile(&base);
+        f.engine = EngineKind::DuckDb;
+        f.file_path = file.to_string_lossy().into_owned();
+        for (mode, saved) in [
+            (FileMode::ReadWrite, DuckDbOpenMode::ReadWrite),
+            (FileMode::ReadOnly, DuckDbOpenMode::ReadOnly),
+            (FileMode::Create, DuckDbOpenMode::Create),
+            (FileMode::Memory, DuckDbOpenMode::Memory),
+        ] {
+            f.open_mode = mode;
+            let p = f.to_profile(&base).unwrap();
+            assert_eq!(p.duckdb.as_ref().map(|s| s.open_mode), Some(saved));
+            assert_eq!(p.read_only, saved == DuckDbOpenMode::ReadOnly, "{mode:?}");
+            assert_eq!(FormValues::from_profile(&p).open_mode, mode);
+        }
+    }
+
+    #[test]
+    fn only_an_engine_with_a_memory_database_offers_in_memory() {
+        assert_eq!(layout(EngineKind::DuckDb).open_modes, OPEN_MODES);
+        assert_eq!(layout(EngineKind::Sqlite).open_modes, OPEN_MODES[..3]);
+        let duck = layout(EngineKind::DuckDb);
+        assert!(duck.file_field && !duck.server_fields && !duck.socket_field);
+        assert!(!duck.pg_session_fields && !duck.statement_timeout);
+    }
+
+    #[test]
+    fn recent_files_are_offered_to_the_engine_that_can_open_them() {
+        let all = ["/a.duckdb", "/b.DDB", "/c.db", "/d.sqlite", "/e"].map(PathBuf::from);
+        let names = |engine| {
+            recent_files_for(engine, &all)
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(EngineKind::Sqlite), ["/c.db", "/d.sqlite", "/e"]);
+        assert_eq!(names(EngineKind::DuckDb), ["/a.duckdb", "/b.DDB", "/c.db"]);
     }
 
     #[test]

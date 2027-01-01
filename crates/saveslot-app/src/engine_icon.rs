@@ -36,6 +36,7 @@ macro_rules! layer {
 /// its overlays (`engine-<product>-…`), so a new engine needs entries here and no code.
 pub const LAYERS: &[Layer] = &[
     layer!("engine-cockroachdb", 0xa58cff, 0x6933ff),
+    layer!("engine-duckdb", 0xf0b90b, 0x8a6800),
     layer!("engine-mariadb", 0xd3917a, 0xa3583f),
     layer!("engine-mysql", 0x2ba9c4, 0x00758f),
     layer!("engine-mysql-wave", 0xf29111, 0xad5c00),
