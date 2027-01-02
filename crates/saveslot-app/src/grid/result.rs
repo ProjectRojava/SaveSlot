@@ -189,6 +189,11 @@ impl ResultSetDelegate {
         Some(display)
     }
 
+    /// The session's engine, which says how its type names are read.
+    pub fn engine(&self) -> EngineKind {
+        self.engine
+    }
+
     /// The parser for column `col`'s values.
     pub fn category(&self, col: usize) -> TypeCategory {
         self.categories

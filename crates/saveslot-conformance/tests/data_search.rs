@@ -111,15 +111,11 @@ fn a_search_finds_rows_in_every_table_by_mode_and_case() {
         let mut numeric = spec("7", SearchMode::Exact, false);
         assert!(search(&t, &numeric).is_empty(), "{name}: no text equals 7");
         numeric.types.numeric = true;
-        if t.engine == EngineKind::DuckDb {
-            eprintln!("SKIP {name} numbers: typed categories arrive in DuckDB plan 2");
-        } else {
-            assert_eq!(
-                search(&t, &numeric).len(),
-                TABLES,
-                "{name}: n = 7 in every table"
-            );
-        }
+        assert_eq!(
+            search(&t, &numeric).len(),
+            TABLES,
+            "{name}: n = 7 in every table"
+        );
         if t.engine != EngineKind::Sqlite {
             let hits = search(&t, &spec("^ann[._]lee@", SearchMode::Regex, false));
             assert_eq!(ids(&hits[0]), ["3", "4"], "{name}");

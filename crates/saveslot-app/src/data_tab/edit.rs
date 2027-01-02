@@ -151,6 +151,7 @@ impl DataTab {
             )
         });
         editor_kind(
+            d.engine(),
             d.column_class(col),
             d.column_category(col),
             &ty,

@@ -218,7 +218,14 @@ impl QueryTab {
             .unwrap_or_default();
         // A pending value is edited further; otherwise the loaded one.
         let value = d.raw(row, col).flatten();
-        let kind = editor_kind(d.class(col), d.category(col), &ty, &[], value.as_deref());
+        let kind = editor_kind(
+            d.engine(),
+            d.class(col),
+            d.category(col),
+            &ty,
+            &[],
+            value.as_deref(),
+        );
         let on_save: SaveFn = Rc::new(move |input, w, cx| {
             table
                 .update(cx, |t, tcx| {

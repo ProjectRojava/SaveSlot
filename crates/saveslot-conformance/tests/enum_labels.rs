@@ -31,6 +31,7 @@ fn enum_labels_come_in_declared_order() {
             let kind = |name: &str| {
                 let c = cols.iter().find(|c| c.name == name).expect("column");
                 editor_kind(
+                    t.engine,
                     classify(&c.type_name),
                     TypeCategory::Scalar(Scalar::Other),
                     &c.type_name,

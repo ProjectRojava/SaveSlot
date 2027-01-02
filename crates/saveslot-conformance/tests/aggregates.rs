@@ -1,9 +1,9 @@
 //! Phase 12f acceptance (criterion 2, ADR-034 §4): the aggregate panel's figures over 100k
 //! selected `numeric` cells equal the server's own `sum()`, `avg()`, `min()`, `max()` and counts,
-//! as text. SQLite has no decimals, so it gets integers there and its float `avg` is compared as a
-//! float. Table `phase12_agg`, dropped at the end.
+//! as text. SQLite has no decimals, so it gets integers there. Its `avg` is a float, and so is
+//! DuckDB's, so both are compared as floats. Table `phase12_agg`, dropped at the end.
 
-use saveslot_conformance::{Target, block_on, exec, ok, targets_skipping};
+use saveslot_conformance::{Target, block_on, exec, ok, targets};
 use saveslot_core::EngineKind;
 use saveslot_core::aggregate::{Stat, aggregate};
 use std::sync::Arc;
@@ -47,13 +47,11 @@ fn text(s: &Stat) -> Option<&str> {
 
 #[test]
 fn panel_aggregates_over_100k_numeric_cells_equal_the_servers() {
-    for t in targets_skipping(
-        &[EngineKind::DuckDb],
-        "typed categories arrive in DuckDB plan 2",
-    ) {
+    for t in targets() {
         let s = t.connect();
         t.drop_table(&s, TABLE);
         let sqlite = t.engine == EngineKind::Sqlite;
+        let float_avg = sqlite || t.engine == EngineKind::DuckDb;
         // Mixed signs, a NULL every 97 rows, scale 3 on the servers.
         let value = "((g * 7919) % 1000003 - 500000)";
         let value = if sqlite {
@@ -112,7 +110,7 @@ fn panel_aggregates_over_100k_numeric_cells_equal_the_servers() {
         assert_eq!(a.non_null.to_string(), got(1), "{who}: count non-null");
         assert_eq!(a.distinct.to_string(), got(2), "{who}: distinct");
         assert_eq!(a.sum, Stat::Exact(got(3)), "{who}: sum");
-        if sqlite {
+        if float_avg {
             let ours: f64 = text(&a.avg).expect("avg").parse().expect("a float");
             let theirs: f64 = got(4).parse().expect("a float");
             assert!(

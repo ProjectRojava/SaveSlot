@@ -8,6 +8,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 - macOS: download SaveSlot as a disk image (`.dmg`) and drag it to Applications.
 - Open DuckDB files, or a DuckDB database in memory: browse, edit and query them.
+- DuckDB: the grid knows each column's type, so numbers line up and add up in the selection totals, and dates and choice columns get their own editors.
 
 ### Changed
 

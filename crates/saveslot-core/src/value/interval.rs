@@ -25,7 +25,7 @@ pub(super) fn parse(text: &str) -> Option<Interval> {
         let n: i32 = signed(word)?;
         match words.next()? {
             "year" | "years" => iv.months = iv.months.checked_add(n.checked_mul(12)?)?,
-            "mon" | "mons" => iv.months = iv.months.checked_add(n)?,
+            "mon" | "mons" | "month" | "months" => iv.months = iv.months.checked_add(n)?,
             "day" | "days" => iv.days = n,
             _ => return None,
         }
@@ -98,6 +98,12 @@ mod tests {
         assert_eq!(parse("00:00:00.5"), iv(0, 0, 500_000));
         assert_eq!(parse("100:00:00"), iv(0, 0, 360_000_000_000));
         assert_eq!(parse("-1 years -2 mons"), iv(-14, 0, 0));
+        // DuckDB spells the month out.
+        assert_eq!(parse("1 year 2 months"), iv(14, 0, 0));
+        assert_eq!(
+            parse("-1 month -3 days 04:05:06"),
+            iv(-1, -3, 14_706_000_000)
+        );
         for bad in [
             "",
             "1",

@@ -89,10 +89,11 @@ fn is_plain_number(s: &str) -> bool {
 
 fn float(text: &str) -> Option<f64> {
     match text {
-        "NaN" => Some(f64::NAN),
-        "Infinity" => Some(f64::INFINITY),
-        "-Infinity" => Some(f64::NEG_INFINITY),
-        // Rust's parser also takes `inf`, `nan` and `+1`, which no server prints.
+        // The second spelling of each is DuckDB's.
+        "NaN" | "nan" => Some(f64::NAN),
+        "Infinity" | "inf" => Some(f64::INFINITY),
+        "-Infinity" | "-inf" => Some(f64::NEG_INFINITY),
+        // Rust's parser also takes `Inf`, `NAN` and `+1`, which no server prints.
         _ if text.bytes().any(|b| b.is_ascii_alphabetic() && b != b'e')
             || text.starts_with('+') =>
         {
@@ -130,9 +131,13 @@ fn infinite(text: &str) -> Option<Value<'static>> {
     }
 }
 
-/// Splits a trailing ` BC` (ISO DateStyle marks era that way, after the whole value).
+/// Splits a trailing ` BC` (ISO DateStyle marks era that way, after the whole value). DuckDB
+/// writes ` (BC)`.
 fn era(text: &str) -> (&str, bool) {
-    match text.strip_suffix(" BC") {
+    match text
+        .strip_suffix(" BC")
+        .or_else(|| text.strip_suffix(" (BC)"))
+    {
         Some(rest) => (rest, true),
         None => (text, false),
     }
@@ -290,7 +295,7 @@ mod tests {
             Value::Float(f64::NEG_INFINITY)
         );
         assert!(matches!(p(Scalar::Float64, "NaN"), Value::Float(f) if f.is_nan()));
-        assert_eq!(p(Scalar::Float64, "inf"), Value::Other("inf"));
+        assert_eq!(p(Scalar::Float64, "Inf"), Value::Other("Inf"));
     }
 
     #[test]
@@ -341,5 +346,17 @@ mod tests {
                 let _ = p(s, text);
             }
         }
+    }
+
+    #[test]
+    fn duckdbs_spellings_of_non_finite_floats_and_old_dates_are_read() {
+        assert_eq!(p(Scalar::Float64, "inf"), Value::Float(f64::INFINITY));
+        assert_eq!(p(Scalar::Float32, "-inf"), Value::Float(f64::NEG_INFINITY));
+        assert!(matches!(p(Scalar::Float64, "nan"), Value::Float(f) if f.is_nan()));
+        assert_eq!(
+            p(Scalar::Date, "0001-01-01 (BC)"),
+            p(Scalar::Date, "0001-01-01 BC")
+        );
+        assert!(matches!(p(Scalar::Date, "0044-03-15 (BC)"), Value::Date(_)));
     }
 }

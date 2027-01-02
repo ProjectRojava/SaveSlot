@@ -674,6 +674,33 @@ fn keeps_no_type(type_name: &str) -> bool {
     false
 }
 
+/// The labels of an `ENUM('a', 'b')` type, as DuckDB writes it; empty for any other type.
+pub fn enum_labels(type_name: &str) -> Vec<String> {
+    let Some(body) = type_name
+        .strip_prefix("ENUM(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    else {
+        return Vec::new();
+    };
+    let mut labels = Vec::new();
+    let mut chars = body.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\'' {
+            continue;
+        }
+        let mut label = String::new();
+        // A quote is written twice; every other character stands for itself.
+        while let Some(c) = chars.next() {
+            if c == '\'' && chars.next_if_eq(&'\'').is_none() {
+                break;
+            }
+            label.push(c);
+        }
+        labels.push(label);
+    }
+    labels
+}
+
 impl Dialect for DuckDbDialect {
     fn engine(&self) -> EngineKind {
         EngineKind::DuckDb
@@ -1495,5 +1522,17 @@ mod error_tests {
         assert_eq!(error.message, "Catalog Error: no such thing");
         assert_eq!(error.sqlstate, "XX000");
         assert_eq!(error.detail, None);
+    }
+
+    #[test]
+    fn enum_labels_are_read_as_duckdb_writes_them() {
+        // Only a quote is doubled: a backslash is an ordinary character, unlike in MySQL.
+        assert_eq!(
+            super::enum_labels(r"ENUM('a', 'it''s', 'b\c', 'd,e', '')"),
+            ["a", "it's", r"b\c", "d,e", ""]
+        );
+        for other in ["VARCHAR", "ENUM('a')[]", "STRUCT(e ENUM('a'))", "ENUM("] {
+            assert!(super::enum_labels(other).is_empty(), "{other}");
+        }
     }
 }
