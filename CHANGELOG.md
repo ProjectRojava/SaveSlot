@@ -40,6 +40,7 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Internal
 
+- A DuckDB edit test no longer fails on a slow build machine.
 - Tests for the findings of the 0.10.0 check.
 - ADR-108: when a tab with an open transaction closes.
 - Results of checking 0.10.0 in a real window, with what was not run (`docs/testing/results-0.10.0.md`).

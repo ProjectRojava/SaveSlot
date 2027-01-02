@@ -4,6 +4,7 @@
 mod common;
 
 use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -110,11 +111,11 @@ fn database_error(
 
 /// A statement that changes nothing visible and takes a few seconds, so that another session can
 /// act while the apply is running. `phase19_slow` must hold the row it names.
-fn slow() -> PlannedStatement {
+fn slow(rows: u64) -> PlannedStatement {
     PlannedStatement {
-        sql: "UPDATE phase19_slow SET v = v WHERE id = 1 AND \
-              (SELECT sum(range) FROM range(3000000000)) > 0"
-            .into(),
+        sql: format!(
+            "UPDATE phase19_slow SET v = v WHERE id = 1 AND (SELECT sum(range) FROM range({rows})) > 0"
+        ),
         params: vec![],
         origin: ChangeRef::Update(key("slow")),
         kind: StatementKind::Update,
@@ -123,6 +124,10 @@ fn slow() -> PlannedStatement {
         fetch_after: None,
     }
 }
+
+/// Held by each test whose apply is slow. The gate that keeps commits out is one for the whole
+/// process, so one such apply waiting behind another would start after its test's timer fired.
+static SLOW: Mutex<()> = Mutex::new(());
 
 /// Runs `sql` in `other` after `delay`, and hands the session back with what it said.
 fn later(
@@ -442,6 +447,7 @@ fn a_write_conflict_is_retried_until_the_other_session_lets_go() {
 /// began, so nothing else may commit while an apply runs.
 #[test]
 fn another_sessions_change_made_during_an_apply_is_never_lost() {
+    let _alone = SLOW.lock().unwrap_or_else(PoisonError::into_inner);
     let (_dir, mut mine, other) = two();
     one_row_table(&mut mine);
     run(
@@ -454,7 +460,9 @@ fn another_sessions_change_made_during_an_apply_is_never_lost() {
     let originals = BTreeMap::from([("v".to_owned(), Some("1".to_owned()))]);
     cs.mark_delete(&key("1"), originals);
     let mut edit = planned(&mut mine, "phase19_t", &cs);
-    edit.statements.insert(0, slow());
+    // It runs to the end: still going at 300 ms, and well within the 10 s the other commit waits,
+    // on a slow machine too.
+    edit.statements.insert(0, slow(1_000_000_000));
     let writes = later(other, 300, "UPDATE phase19_t SET v = 9 WHERE id = 1");
     apply(&mut mine, &edit).unwrap();
     let (_, said) = writes.join().unwrap();
@@ -472,6 +480,7 @@ fn another_sessions_change_made_during_an_apply_is_never_lost() {
 
 #[test]
 fn an_interrupted_apply_is_rolled_back() {
+    let _alone = SLOW.lock().unwrap_or_else(PoisonError::into_inner);
     let mut engine = engine();
     one_row_table(&mut engine);
     run(
@@ -481,7 +490,8 @@ fn an_interrupted_apply_is_rolled_back() {
     .unwrap();
     run(&mut engine, "INSERT INTO phase19_slow VALUES (1, 1)").unwrap();
     let mut edit = change_row_one(&mut engine);
-    edit.statements.push(slow());
+    // Interrupted long before it could end.
+    edit.statements.push(slow(3_000_000_000));
     let handle = engine.interrupt_handle();
     let cancel = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(300));
