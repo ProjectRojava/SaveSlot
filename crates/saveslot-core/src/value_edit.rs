@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use thiserror::Error;
 
 use crate::value::{ArrayItem, Scalar, TypeCategory, Value, parse};
-use crate::{EngineKind, TypeClass};
+use crate::{CellInput, EngineKind, TypeClass};
 
 // ---- Choosing the editor ------------------------------------------------------------------------
 
@@ -35,6 +35,25 @@ pub enum EditorKind {
         width: u32,
     },
     Bool,
+}
+
+/// The stored value in place of `input` when both spell the same truth value, so that putting a
+/// `BOOLEAN` back is not a change: PostgreSQL sends `t`/`f` and DuckDB `true`/`false`, while the
+/// editor's buttons and the Space toggle each write one of the two.
+pub fn keep_stored_bool(class: TypeClass, original: Option<&str>, input: CellInput) -> CellInput {
+    let truth = |v: &str| match v {
+        "t" | "true" => Some(true),
+        "f" | "false" => Some(false),
+        _ => None,
+    };
+    match (&input, original) {
+        (CellInput::Value(new), Some(old))
+            if class == TypeClass::Bool && truth(new).is_some() && truth(new) == truth(old) =>
+        {
+            CellInput::Value(old.to_owned())
+        }
+        _ => input,
+    }
 }
 
 /// The editor for a column's value: by its type, with `enum_labels` when the type is an enum.
@@ -555,6 +574,24 @@ pub fn array_literal(items: &[Option<String>]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_boolean_put_back_in_another_spelling_is_the_stored_value() {
+        let v = |x: &str| CellInput::Value(x.to_owned());
+        let keep = |class, original: Option<&str>, input: &str| {
+            keep_stored_bool(class, original, v(input))
+        };
+        assert_eq!(keep(TypeClass::Bool, Some("true"), "t"), v("true"));
+        assert_eq!(keep(TypeClass::Bool, Some("f"), "false"), v("f"));
+        // A real change, a stored NULL and a column that is not boolean stay as typed.
+        assert_eq!(keep(TypeClass::Bool, Some("true"), "f"), v("f"));
+        assert_eq!(keep(TypeClass::Bool, None, "t"), v("t"));
+        assert_eq!(keep(TypeClass::Text, Some("t"), "true"), v("true"));
+        assert_eq!(
+            keep_stored_bool(TypeClass::Bool, Some("t"), CellInput::Null),
+            CellInput::Null
+        );
+    }
 
     fn kind_of(ty: &str, value: Option<&str>) -> EditorKind {
         editor_kind(

@@ -13,7 +13,7 @@ use gpui_kit::{AppContext as _, Context, Entity, SharedString, Window};
 use saveslot_core::extract::{ExtractColumn, ExtractIdentity};
 use saveslot_core::{
     Cell, CellInput, CellRange, ChangeRef, ChangeSet, ColumnDef, ColumnFormat, Generated,
-    RowIdentity, RowKey, TableDescription, TypeClass, bulk, classify,
+    RowIdentity, RowKey, TableDescription, TypeClass, bulk, classify, dialect_for,
 };
 
 use super::{GridCell, PagedTableDelegate};
@@ -352,6 +352,13 @@ impl PagedTableDelegate {
         if matches!(input, CellInput::Null) && !def.nullable {
             return Err(format!("\"{}\" is NOT NULL.", def.name));
         }
+        // What the planner would write, so the cell shows it and the stored value is no change.
+        let input = match input {
+            CellInput::Value(v) => {
+                CellInput::Value(dialect_for(self.engine()).stored_text(&def.type_name, v))
+            }
+            other => other,
+        };
         match self.loc(row) {
             Loc::New(id) => self
                 .edit
@@ -367,6 +374,11 @@ impl PagedTableDelegate {
                     .ok_or("This row's identity is not loaded.")?;
                 let original = self.original(prow, col).ok_or("This row is not loaded.")?;
                 self.edit.errors.remove(&ChangeRef::Update(key.clone()));
+                let input = saveslot_core::value_edit::keep_stored_bool(
+                    self.column_class(col),
+                    original.as_deref(),
+                    input,
+                );
                 self.edit
                     .changes
                     .set_cell(&key, &def.name, original, input)
@@ -474,8 +486,8 @@ impl PagedTableDelegate {
         let nullable = self.col_def(col).is_none_or(|c| c.nullable);
         let cur = self.effective_value(row, col).unwrap_or(None);
         let next = match cur.as_deref() {
-            Some("true") | Some("t") => CellInput::Value("false".into()),
-            Some("false") | Some("f") if nullable => CellInput::Null,
+            Some("true" | "t" | "1") => CellInput::Value("false".into()),
+            Some("false" | "f" | "0") if nullable => CellInput::Null,
             _ => CellInput::Value("true".into()),
         };
         self.set_input(row, col, next)

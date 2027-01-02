@@ -470,7 +470,8 @@ pub fn plan(
             writable(def, dialect)?;
             sets.push(match input {
                 CellInput::Value(v) => {
-                    format!("{} = {}", q(c), b.typed(Some(v.clone()), &def.type_name))
+                    let v = dialect.stored_text(&def.type_name, v.clone());
+                    format!("{} = {}", q(c), b.typed(Some(v), &def.type_name))
                 }
                 CellInput::Null => format!("{} = NULL", q(c)),
                 CellInput::Default if dialect.update_default() => format!("{} = DEFAULT", q(c)),
@@ -526,7 +527,8 @@ pub fn plan(
                 CellInput::Default => continue,
                 CellInput::Value(v) => {
                     writable(def, dialect)?;
-                    vals.push(b.typed(Some(v.clone()), &def.type_name));
+                    let v = dialect.stored_text(&def.type_name, v.clone());
+                    vals.push(b.typed(Some(v), &def.type_name));
                 }
                 CellInput::Null => {
                     writable(def, dialect)?;
@@ -843,6 +845,37 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn sqlite_booleans_are_stored_as_one_and_zero() {
+        let d = desc(
+            vec![
+                col("id", "INTEGER", false),
+                col("ok", "BOOLEAN", true),
+                col("note", "TEXT", true),
+            ],
+            RowIdentity::PrimaryKey(vec!["id".into()]),
+        );
+        let value = |v: &str| CellInput::Value(v.to_owned());
+        let mut cs = ChangeSet::new();
+        // The stored text is still compared as it was read, whatever it holds.
+        cs.set_cell(&key(&["1"]), "ok", Some("t".into()), value("FALSE"))
+            .unwrap();
+        cs.set_cell(&key(&["1"]), "note", None, value("true"))
+            .unwrap();
+        let row = cs.add_row();
+        cs.set_new_cell(row, "ok", Some(value("t"))).unwrap();
+        let p = plan_for(crate::EngineKind::Sqlite, &d, &cs);
+        let params = |i: usize| -> Vec<&str> {
+            p.statements[i]
+                .params
+                .iter()
+                .map(|p| p.as_deref().unwrap_or("NULL"))
+                .collect()
+        };
+        assert_eq!(params(0), ["true", "0", "1", "NULL", "t"]);
+        assert_eq!(params(1), ["1"]);
     }
 
     #[test]

@@ -693,7 +693,10 @@ impl ValueEditor {
         for (label, value) in [("true", Some("t")), ("false", Some("f")), ("NULL", None)] {
             let selected = match (&self.choice, value) {
                 (Some(c), Some(v)) => {
-                    matches!((c.as_str(), v), ("t" | "true", "t") | ("f" | "false", "f"))
+                    matches!(
+                        (c.as_str(), v),
+                        ("t" | "true" | "1", "t") | ("f" | "false" | "0", "f")
+                    )
                 }
                 (None, None) => true,
                 _ => false,

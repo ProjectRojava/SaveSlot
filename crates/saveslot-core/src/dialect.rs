@@ -27,6 +27,12 @@ pub trait Dialect: Send + Sync + std::fmt::Debug {
         name.to_lowercase()
     }
 
+    /// The text to write when `value` is put into a column of `type_name`: `value` itself, unless
+    /// the engine would not read it as what was typed.
+    fn stored_text(&self, _type_name: &str, value: String) -> String {
+        value
+    }
+
     /// `expr` as text, the same text the driver returns for the value (used by the page query and
     /// by optimistic checks, which compare text).
     fn text_expr(&self, expr: &str) -> String;
@@ -318,6 +324,20 @@ impl Dialect for SqliteDialect {
         format!(
             "CASE WHEN typeof({expr}) = 'blob' THEN '\\x' || lower(hex({expr})) ELSE CAST({expr} AS TEXT) END"
         )
+    }
+    /// SQLite has no boolean type: a `BOOLEAN` column holds 1 and 0, and the text `true` or `t`
+    /// stored in it counts as false.
+    fn stored_text(&self, type_name: &str, value: String) -> String {
+        if crate::classify(type_name) == crate::TypeClass::Bool {
+            let is = |words: [&str; 2]| words.iter().any(|w| value.eq_ignore_ascii_case(w));
+            if is(["true", "t"]) {
+                return "1".to_owned();
+            }
+            if is(["false", "f"]) {
+                return "0".to_owned();
+            }
+        }
+        value
     }
     fn typed_param(&self, n: usize, _type_name: &str) -> String {
         format!("${n}")

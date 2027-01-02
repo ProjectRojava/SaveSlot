@@ -18,6 +18,9 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Fixed
 
+- Putting a true/false cell back to its stored value no longer leaves a pending change.
+- SQLite: setting a true/false cell stores 1 or 0. Before, it stored text that SQLite reads as false; set such cells again to repair them.
+- SQLite: importing true/false values into a new table creates a `BOOLEAN` column and stores 1 or 0. Before, it stored text that SQLite reads as false; import such tables again.
 - A long reason for a failed connection wraps inside the connections window instead of being cut off.
 - Pressing Enter or F2 while editing a cell in a table keeps what you typed, instead of putting the old value back.
 - **Commit and close** keeps the tab open when the commit fails or is not confirmed, and says so. Before, the changes could be lost without a word.

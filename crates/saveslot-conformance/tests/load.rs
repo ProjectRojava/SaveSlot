@@ -8,7 +8,7 @@
 use saveslot_conformance::{
     DUCKDB_LOADS, MYSQL_FAMILY, Target, block_on, exec, ok, targets, targets_skipping,
 };
-use saveslot_core::load::{Creates, LoadColumn, LoadSpec, LoadTarget, create_table_sql};
+use saveslot_core::load::{Creates, LoadColumn, LoadSpec, LoadTarget, create_table_sql, infer};
 use saveslot_core::{Cell, EngineKind, ExecOptions, StatementOutcome, dialect_for};
 use saveslot_pg::SessionHandle;
 
@@ -172,6 +172,29 @@ fn stopping_or_dropping_the_loader_rolls_back_what_was_not_committed() {
         block_on(l.batch(rows(500, 503), false)).unwrap();
         assert_eq!(block_on(l.finish()).unwrap(), 3);
         assert_eq!(scalar(&t, &s, &count).as_deref(), Some("3"), "{}", t.name());
+        t.drop_table(&s, table);
+    }
+}
+
+#[test]
+fn true_and_false_from_a_file_count_as_such_in_a_new_table() {
+    for t in loading_targets() {
+        let s = t.connect();
+        let table = "phase19_load_bool";
+        t.drop_table(&s, table);
+        // The type the import guesses for these values, as it creates the table.
+        let values = ["true", "f", "TRUE"];
+        let ty = infer(values.map(Some)).type_name(t.engine);
+        let mut sp = spec(table, &[("ok", ty)]);
+        sp.creates = Some(Creates::NewTable);
+        sp.setup_sql = vec![create_table_sql(dialect_for(t.engine), &sp.target).unwrap()];
+        let mut l = block_on(s.load(sp)).expect("create and load");
+        let batch = values.map(|v| vec![Cell::text(v)]).to_vec();
+        let r = block_on(l.batch(batch, false)).unwrap();
+        assert_eq!(r.loaded, 3, "{}: {:?}", t.name(), r.failed);
+        block_on(l.finish()).unwrap();
+        let trues = format!("SELECT count(*) FROM {table} WHERE ok");
+        assert_eq!(scalar(&t, &s, &trues).as_deref(), Some("2"), "{}", t.name());
         t.drop_table(&s, table);
     }
 }

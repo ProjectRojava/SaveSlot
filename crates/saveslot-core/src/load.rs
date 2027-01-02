@@ -501,7 +501,10 @@ impl Inferred {
         use Inferred::*;
         if engine == EngineKind::Sqlite {
             return match self {
-                Bool | Integer | BigInt => "INTEGER",
+                // SQLite stores it as an integer; the declared name is what makes the insert
+                // turn `true` into 1, and the grid offer true and false.
+                Bool => "BOOLEAN",
+                Integer | BigInt => "INTEGER",
                 Numeric => "NUMERIC",
                 Float => "REAL",
                 _ => "TEXT",
@@ -905,7 +908,8 @@ mod tests {
         assert_eq!(i(&[Some(" 1")]), Inferred::Text, "padded values stay text");
         assert_eq!(i(&[None]), Inferred::Unknown);
         assert_eq!(Inferred::Unknown.type_name(EngineKind::Postgres), "text");
-        assert_eq!(Inferred::Bool.type_name(EngineKind::Sqlite), "INTEGER");
+        // Declared BOOLEAN, so the insert stores 1 and 0 rather than the text of the file.
+        assert_eq!(Inferred::Bool.type_name(EngineKind::Sqlite), "BOOLEAN");
     }
 
     #[test]

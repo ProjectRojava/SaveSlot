@@ -107,6 +107,12 @@ impl ResultSetDelegate {
             .and_then(|r| r.get(col))
             .map(|c| c.as_str().map(str::to_owned))
             .ok_or("This row is not loaded.")?;
+        let input = match input {
+            CellInput::Value(v) => CellInput::Value(
+                saveslot_core::dialect_for(self.engine()).stored_text(&def.type_name, v),
+            ),
+            other => other,
+        };
         let e = self.edit.as_mut().ok_or("This result cannot be edited.")?;
         e.errors.remove(&ChangeRef::Update(key.clone()));
         e.changes
