@@ -46,18 +46,19 @@ impl SessionHandle {
         Catalog::from_info(self.info())
     }
 
-    /// SQLite sessions introspect on the engine's thread instead of through catalog queries. Not
-    /// for a DDL folder in SQLite's dialect, which has no file.
-    pub(crate) fn is_sqlite(&self) -> bool {
-        !self.is_ddl_folder() && self.info().engine == EngineKind::Sqlite
+    /// SQLite and DuckDB sessions introspect on the engine's thread instead of through catalog
+    /// queries. Not for a DDL folder in SQLite's dialect, which has no file.
+    pub(crate) fn is_embedded(&self) -> bool {
+        let embedded = matches!(self.info().engine, EngineKind::Sqlite | EngineKind::DuckDb);
+        !self.is_ddl_folder() && embedded
     }
 
     pub async fn list_databases(&self) -> Result<Vec<DatabaseInfo>, CoreError> {
         if self.is_ddl_folder() {
             return Ok(vec![self.folder_database()]);
         }
-        if self.is_sqlite() {
-            return self.on_sqlite(|e| Ok(e.list_databases())).await;
+        if self.is_embedded() {
+            return self.on_embedded(|e| e.list_databases()).await;
         }
         if self.is_mysql_family() {
             // A server's databases are the model's schemas (ADR-083): the server is the one
@@ -90,8 +91,8 @@ impl SessionHandle {
         if let Some(structure) = self.structure() {
             return Ok(self.folder_schemas(&structure));
         }
-        if self.is_sqlite() {
-            return self.on_sqlite(|e| e.list_schemas()).await;
+        if self.is_embedded() {
+            return self.on_embedded(|e| e.list_schemas()).await;
         }
         if self.is_mysql_family() {
             let dialect = dialect_for(self.info().engine);
@@ -132,9 +133,9 @@ impl SessionHandle {
         if let Some(structure) = self.structure() {
             return Ok(ddl::relations(ddl::schema_named(&structure, schema)?));
         }
-        if self.is_sqlite() {
+        if self.is_embedded() {
             let schema = schema.to_owned();
-            return self.on_sqlite(move |e| e.list_relations(&schema)).await;
+            return self.on_embedded(move |e| e.list_relations(&schema)).await;
         }
         if self.is_mysql_family() {
             let schema = schema.to_owned();
@@ -175,9 +176,11 @@ impl SessionHandle {
 
     /// Estimated row count of one table (`None` = unknown).
     pub async fn estimate_rows(&self, schema: &str, table: &str) -> Result<Option<i64>, CoreError> {
-        // SQLite keeps no row estimates (`sqlite_stat1` only after ANALYZE, and per index).
-        if self.is_sqlite() {
-            return Ok(None);
+        if self.is_embedded() {
+            let (schema, table) = (schema.to_owned(), table.to_owned());
+            return self
+                .on_embedded(move |e| e.estimate_rows(&schema, &table))
+                .await;
         }
         if self.is_mysql_family() {
             let (schema, table) = (schema.to_owned(), table.to_owned());
@@ -203,9 +206,9 @@ impl SessionHandle {
     }
 
     /// The labels of the enum type `type_oid`, in declared order; empty for other types and on
-    /// SQLite, which has no enums. The value editor's dropdown (Phase 12g, ADR-041).
+    /// the embedded engines, which give none. The value editor's dropdown (Phase 12g, ADR-041).
     pub async fn enum_labels(&self, type_oid: u32) -> Result<Vec<String>, CoreError> {
-        if self.is_sqlite() {
+        if self.is_embedded() {
             return Ok(Vec::new());
         }
         let oid = type_oid.to_string();
@@ -214,10 +217,9 @@ impl SessionHandle {
     }
 
     /// The table a result column's origin names (`oid`): schema, name and its columns by number.
-    /// `None` when no such table exists (dropped meanwhile). SQLite names origins directly, so it
-    /// never asks (Phase 12j, ADR-044).
+    /// `None` when no such table exists (dropped meanwhile). the embedded engines do not ask (Phase 12j, ADR-044).
     pub async fn origin_table(&self, oid: u32) -> Result<Option<OriginTableInfo>, CoreError> {
-        if self.is_sqlite() {
+        if self.is_embedded() {
             return Ok(None);
         }
         let oid = oid.to_string();
@@ -249,10 +251,10 @@ impl SessionHandle {
         schema: &str,
         table: &str,
     ) -> Result<Vec<TableColumn>, CoreError> {
-        if self.is_sqlite() {
+        if self.is_embedded() {
             let (schema, table) = (schema.to_owned(), table.to_owned());
             return self
-                .on_sqlite(move |e| e.table_columns(&schema, &table))
+                .on_embedded(move |e| e.table_columns(&schema, &table))
                 .await;
         }
         if self.is_mysql_family() {

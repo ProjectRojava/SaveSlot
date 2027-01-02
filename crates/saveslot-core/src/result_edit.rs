@@ -15,6 +15,7 @@ use thiserror::Error;
 
 use crate::describe::TableDescription;
 use crate::edit::RowKey;
+use crate::engine::Capabilities;
 use crate::model::{Cell, ColumnOrigin};
 
 /// What the statement's text says about its rows.
@@ -48,6 +49,8 @@ pub enum NotEditable {
         "the rows do not come straight from a table (a subquery, a WITH query, a function or VALUES)"
     )]
     Derived,
+    #[error("the engine does not say which table a result column comes from")]
+    OriginsUnknown,
     #[error("no column comes from a table")]
     NoTableColumns,
     #[error("the columns come from more than one table")]
@@ -65,7 +68,15 @@ pub enum NotEditable {
 }
 
 impl NotEditable {
-    pub fn of_shape(shape: QueryShape) -> Option<Self> {
+    /// What the statement and the engine rule out before any column is looked at. The statement
+    /// comes first: a join could not be edited on any engine.
+    pub fn of_statement(shape: QueryShape, capabilities: Capabilities) -> Option<Self> {
+        Self::of_shape(shape).or_else(|| {
+            (!capabilities.contains(Capabilities::COLUMN_ORIGINS)).then_some(Self::OriginsUnknown)
+        })
+    }
+
+    fn of_shape(shape: QueryShape) -> Option<Self> {
         match shape {
             QueryShape::SingleTable => None,
             QueryShape::NotSelect => Some(Self::NotSelect),
@@ -310,6 +321,26 @@ mod tests {
         ];
         assert_eq!(e.key_of(&row), Some(RowKey(vec!["42".into()])));
         assert_eq!(e.key_of(&[Cell::text("x"), Cell::Null]), None);
+    }
+
+    #[test]
+    fn an_engine_without_column_origins_says_so_after_what_the_statement_rules_out() {
+        use crate::EngineKind;
+        let of =
+            |shape, engine: EngineKind| NotEditable::of_statement(shape, engine.capabilities());
+        assert_eq!(
+            of(QueryShape::SingleTable, EngineKind::DuckDb),
+            Some(NotEditable::OriginsUnknown)
+        );
+        assert_eq!(
+            of(QueryShape::Join, EngineKind::DuckDb),
+            Some(NotEditable::Join)
+        );
+        for engine in EngineKind::ALL {
+            if engine != EngineKind::DuckDb {
+                assert_eq!(of(QueryShape::SingleTable, engine), None, "{engine:?}");
+            }
+        }
     }
 
     #[test]

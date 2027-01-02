@@ -31,15 +31,14 @@ use gpui_kit::{
     div, px, rems,
 };
 use saveslot_core::{
-    ConnectionProfile, EngineKind, EnvTag, Secret, SqliteOpenMode, TlsMode, UrlPart, UrlSegment,
-    url_segments,
+    ConnectionProfile, EngineKind, EnvTag, Secret, TlsMode, UrlPart, UrlSegment, url_segments,
 };
 
 use crate::engine_icon::EngineIcon;
 use crate::form_model::{
-    AUTH_SOURCES, DdlForm, ENV_CHOICES, FormLayout, FormValues, MY_CNF_SOURCE, OPEN_MODES, ROUTES,
-    auth_source_name, open_mode_from_name, open_mode_name, port_after_engine_change, route_name,
-    schema_after_dialect_change,
+    AUTH_SOURCES, DdlForm, ENV_CHOICES, FileMode, FormLayout, FormValues, MY_CNF_SOURCE,
+    OPEN_MODES, ROUTES, auth_source_name, ddl_dialects, open_mode_from_name, open_mode_name,
+    port_after_engine_change, recent_files_for, route_name, schema_after_dialect_change,
 };
 use crate::i18n::t;
 use crate::theme::env_color;
@@ -65,7 +64,7 @@ enum PathField {
     Ca,
     Cert,
     Key,
-    /// The SQLite database file.
+    /// The database file.
     Database,
     /// The folder of a DDL data source.
     DdlFolder,
@@ -386,8 +385,6 @@ impl ConnectionForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let open_mode =
-            cx.new(|cx| SelectState::new(OPEN_MODES.to_vec(), Some(IndexPath::new(0)), window, cx));
         let password = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
@@ -416,6 +413,14 @@ impl ConnectionForm {
                 .placeholder(t!("connections-form-proxy-password-placeholder"))
         });
         let layout = FormLayout::for_capabilities(base.engine.capabilities());
+        let open_mode = cx.new(|cx| {
+            SelectState::new(
+                layout.open_modes.clone(),
+                Some(IndexPath::new(0)),
+                window,
+                cx,
+            )
+        });
         let auth_source = cx.new(|cx| {
             SelectState::new(
                 layout.auth_sources.clone(),
@@ -432,8 +437,9 @@ impl ConnectionForm {
         });
         let dialect = EngineKind::Postgres;
         let dialect_select = cx.new(|cx| {
-            let names: Vec<&'static str> = EngineKind::ALL.map(EngineKind::display_name).to_vec();
-            let ix = EngineKind::ALL.iter().position(|e| *e == dialect);
+            let dialects: Vec<EngineKind> = ddl_dialects().collect();
+            let names: Vec<_> = dialects.iter().map(|e| e.display_name()).collect();
+            let ix = dialects.iter().position(|e| *e == dialect);
             SelectState::new(names, ix.map(IndexPath::new), window, cx)
         });
         let tls_names: Vec<&'static str> = layout.tls_modes.iter().map(|m| m.as_str()).collect();
@@ -458,7 +464,7 @@ impl ConnectionForm {
             ddl_schema: input(window, cx, String::new()),
             read_first: cx.new(|cx| EditorState::new(window, cx).line_number(false)),
             tab: FormTab::Connection,
-            file_path: input(window, cx, "/path/to/database.sqlite".into()),
+            file_path: input(window, cx, file_placeholder(base.engine)),
             socket: input(window, cx, t!("connections-form-socket-placeholder")),
             open_mode,
             recent_files,
@@ -740,6 +746,15 @@ impl ConnectionForm {
             s.set_items(layout.auth_sources.clone(), window, cx);
             s.set_selected_index(Some(IndexPath::new(keep.unwrap_or(0))), window, cx);
         });
+        let mode = self.open_mode.read(cx).selected_value().copied();
+        let keep = layout.open_modes.iter().position(|n| Some(*n) == mode);
+        self.open_mode.update(cx, |s, cx| {
+            s.set_items(layout.open_modes.clone(), window, cx);
+            s.set_selected_index(Some(IndexPath::new(keep.unwrap_or(0))), window, cx);
+        });
+        self.file_path.update(cx, |s, cx| {
+            s.set_placeholder(file_placeholder(engine), window, cx)
+        });
         let mode = self.tls.read(cx).selected_value().copied();
         let keep = layout
             .tls_modes
@@ -1012,11 +1027,12 @@ impl ConnectionForm {
             .map(PathBuf::from)
             .or_else(std::env::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
-        let rx = cx.prompt_for_new_path(&dir, Some("database.sqlite"));
+        let name = self.engine.default_file_name();
+        let rx = cx.prompt_for_new_path(&dir, name);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(p))) = rx.await {
                 this.update_in(cx, |this, window, cx| {
-                    this.pick_file(p, SqliteOpenMode::Create, window, cx)
+                    this.pick_file(p, FileMode::Create, window, cx)
                 })
                 .ok();
             }
@@ -1028,7 +1044,7 @@ impl ConnectionForm {
     fn pick_file(
         &mut self,
         path: PathBuf,
-        mode: SqliteOpenMode,
+        mode: FileMode,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1040,6 +1056,14 @@ impl ConnectionForm {
             .update(cx, |s, cx| s.set_selected_value(&mode, window, cx));
         cx.notify();
     }
+}
+
+/// An example path in the empty "Database file" field.
+fn file_placeholder(engine: EngineKind) -> String {
+    format!(
+        "/path/to/{}",
+        engine.default_file_name().unwrap_or("database")
+    )
 }
 
 // ---- layout pieces -------------------------------------------------------------------------
@@ -1215,6 +1239,14 @@ impl ConnectionForm {
             t!("connections-form-type-file-caption"),
             cx,
         );
+        let duckdb = segment(
+            "type-duckdb",
+            Some(EngineKind::DuckDb),
+            icons(&[EngineKind::DuckDb]),
+            t!("connections-form-type-duckdb"),
+            t!("connections-form-type-duckdb-caption"),
+            cx,
+        );
         let ddl = segment(
             "type-ddl",
             None,
@@ -1237,6 +1269,7 @@ impl ConnectionForm {
                 .child(server)
                 .child(mysql)
                 .child(file)
+                .child(duckdb)
                 .child(ddl),
         )
     }
@@ -1677,8 +1710,12 @@ impl ConnectionForm {
     }
 
     fn file_fields(&self, col: Div, cx: &mut Context<Self>) -> Div {
-        let mut col = col
-            .child(field(
+        let values = self.values(cx);
+        let shows_path = values.shows_file_path();
+        let recent_files = recent_files_for(values.engine, &self.recent_files);
+        let mut col = col;
+        if shows_path {
+            col = col.child(field(
                 t!("connections-form-file"),
                 h_flex()
                     .gap(ui::space::SM)
@@ -1701,18 +1738,23 @@ impl ConnectionForm {
                             })),
                     ),
                 cx,
-            ))
-            .child(
-                row()
-                    .child(field(
-                        t!("connections-form-open"),
-                        Select::new(&self.open_mode),
-                        cx,
-                    ))
-                    .child(div().flex_1()),
-            );
-        if !self.recent_files.is_empty() {
-            let recent = self.recent_files.iter().enumerate().map(|(i, p)| {
+            ));
+        }
+        col = col.child(
+            row()
+                .child(field(
+                    t!("connections-form-open"),
+                    Select::new(&self.open_mode),
+                    cx,
+                ))
+                .child(div().flex_1()),
+        );
+        if !shows_path {
+            let muted = cx.theme().muted_foreground;
+            col = col.child(note(t!("connections-form-memory-note"), muted));
+        }
+        if shows_path && !recent_files.is_empty() {
+            let recent = recent_files.iter().enumerate().map(|(i, p)| {
                 let path = p.clone();
                 Button::new(("recent-db", i))
                     .ghost()
@@ -1720,7 +1762,7 @@ impl ConnectionForm {
                     .icon(IconName::FileBox)
                     .label(p.to_string_lossy().into_owned())
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.pick_file(path.clone(), SqliteOpenMode::ReadWrite, window, cx)
+                        this.pick_file(path.clone(), FileMode::ReadWrite, window, cx)
                     }))
             });
             col = col.child(field(

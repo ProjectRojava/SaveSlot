@@ -1,7 +1,7 @@
 //! Driver conformance suite (phase 10.3). Every engine runs the same tests (`tests/`) through the
 //! [`SessionHandle`] the app uses, so an engine cannot quietly diverge from the others.
 //!
-//! Targets: SQLite on a temporary file (always runs), PostgreSQL, CockroachDB, MySQL and MariaDB
+//! Targets: SQLite and DuckDB on temporary files (always run), PostgreSQL, CockroachDB, MySQL and MariaDB
 //! when `SAVESLOT_TEST_PG_URL` / `SAVESLOT_TEST_CRDB_URL` / `SAVESLOT_TEST_MYSQL_URL` /
 //! `SAVESLOT_TEST_MARIADB_URL` are set (skipped with a message otherwise).
 //! An engine-specific skip states its reason where it happens: [`targets_skipping`] names the
@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use saveslot_core::{
-    ConnectionProfile, CoreError, EngineKind, ExecOptions, ExecResult, Secret, SqliteOpenMode,
-    SqliteSettings, StatementOutcome, TlsMode, dialect_for,
+    ConnectionProfile, CoreError, DuckDbOpenMode, DuckDbSettings, EngineKind, ExecOptions,
+    ExecResult, Secret, SqliteOpenMode, SqliteSettings, StatementOutcome, TlsMode, dialect_for,
 };
 use saveslot_pg::{DriverRuntime, SessionHandle};
 
@@ -24,14 +24,14 @@ pub struct Target {
     pub profile: ConnectionProfile,
     pub password: Option<Secret>,
     pub rt: Arc<DriverRuntime>,
-    /// Keeps the SQLite file alive for the target's lifetime.
+    /// Keeps an embedded engine's file alive for the target's lifetime.
     _dir: Option<tempfile::TempDir>,
 }
 
-/// Every engine available here: SQLite always, the servers when their URL is set.
+/// Every engine available here: SQLite and DuckDB always, the servers when their URL is set.
 pub fn targets() -> Vec<Target> {
     let rt = Arc::new(DriverRuntime::new(2).expect("the test runtime starts"));
-    let mut out = vec![sqlite_target(rt.clone())];
+    let mut out = vec![sqlite_target(rt.clone()), duckdb_target(rt.clone())];
     for (var, engine) in [
         ("SAVESLOT_TEST_PG_URL", EngineKind::Postgres),
         ("SAVESLOT_TEST_CRDB_URL", EngineKind::Cockroach),
@@ -62,6 +62,9 @@ pub fn targets() -> Vec<Target> {
     }
     out
 }
+
+/// Why the tests that write a schema change as SQL skip DuckDB.
+pub const DUCKDB_DDL: &str = "writing DuckDB's structure as SQL arrives in DuckDB plan 5";
 
 /// MySQL and MariaDB: for a test whose subject they do not support yet.
 pub const MYSQL_FAMILY: [EngineKind; 2] = [EngineKind::MySql, EngineKind::MariaDb];
@@ -94,6 +97,19 @@ fn sqlite_target(rt: Arc<DriverRuntime>) -> Target {
     }
 }
 
+fn duckdb_target(rt: Arc<DriverRuntime>) -> Target {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let mut settings = DuckDbSettings::new(dir.path().join("conformance.duckdb"));
+    settings.open_mode = DuckDbOpenMode::Create;
+    Target {
+        engine: EngineKind::DuckDb,
+        profile: ConnectionProfile::duckdb("conformance DuckDB", settings),
+        password: None,
+        rt,
+        _dir: Some(dir),
+    }
+}
+
 impl Target {
     pub fn name(&self) -> &'static str {
         self.engine.display_name()
@@ -110,6 +126,10 @@ impl Target {
         p.read_only = true;
         if let Some(s) = p.sqlite.as_mut() {
             s.open_mode = SqliteOpenMode::ReadOnly;
+        }
+        // Next to the writing session, which has the database open: only the session is read-only.
+        if let Some(s) = p.duckdb.as_mut() {
+            s.open_mode = DuckDbOpenMode::ReadWrite;
         }
         self.try_connect(&p)
             .unwrap_or_else(|e| panic!("{}: read-only connect failed: {e}", self.name()))
@@ -194,6 +214,7 @@ impl Target {
                 "SELECT COUNT(*) FROM information_schema.columns a, information_schema.columns b, \
                  information_schema.columns c"
             }
+            EngineKind::DuckDb => "SELECT count(*) FROM range(1000000000000)",
             _ => "SELECT pg_sleep(60)",
         }
     }
@@ -216,6 +237,7 @@ impl Target {
                      AS g FROM {digit} a, {digit} b, {digit} c, {digit} e, {digit} f) s WHERE g <= {n}"
                 )
             }
+            EngineKind::DuckDb => format!("SELECT g FROM range(1, {n} + 1) t(g)"),
             _ => format!("SELECT generate_series(1, {n}) AS g"),
         }
     }
@@ -243,10 +265,22 @@ impl Target {
         }
         let (bytes, json, uuid, tstz) = match self.engine {
             EngineKind::Sqlite => ("BLOB", "TEXT", "TEXT", "TEXT"),
+            EngineKind::DuckDb => ("BYTEA", "JSON", "UUID", "TIMESTAMPTZ"),
             _ => ("BYTEA", "JSONB", "UUID", "TIMESTAMPTZ"),
+        };
+        // DuckDB's plain `NUMERIC` holds 18 digits.
+        let numeric = match self.engine {
+            EngineKind::DuckDb => "DECIMAL(38,3)",
+            _ => "NUMERIC",
+        };
+        // `by` is a reserved word in DuckDB.
+        let by = match self.engine {
+            EngineKind::DuckDb => "\"by\"",
+            _ => "by",
         };
         let blob = |hex: &str| match self.engine {
             EngineKind::Sqlite => format!("X'{hex}'"),
+            EngineKind::DuckDb => format!("unhex('{hex}')"),
             _ => format!("'\\x{hex}'"),
         };
         let (true_, false_) = match self.engine {
@@ -284,8 +318,8 @@ impl Target {
             format!("DROP TABLE IF EXISTS {table}"),
             format!(
                 "CREATE TABLE {table} (id INTEGER PRIMARY KEY, b BOOLEAN, i BIGINT, \
-                 n NUMERIC, f DOUBLE PRECISION, t TEXT, d {date}, ts {ts}, tstz {tstz}, \
-                 by {bytes}, j {json}, u {uuid})"
+                 n {numeric}, f DOUBLE PRECISION, t TEXT, d {date}, ts {ts}, tstz {tstz}, \
+                 {by} {bytes}, j {json}, u {uuid})"
             ),
             insert,
         ] {

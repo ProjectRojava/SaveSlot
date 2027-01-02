@@ -266,3 +266,76 @@ fn read_only_connections_cannot_open_the_wizard(cx: &mut TestAppContext) {
             .unwrap()
     );
 }
+
+/// DuckDB (always runs): a CSV becomes a new table with DuckDB's own type names.
+#[gpui_kit::test]
+fn a_csv_file_imports_into_a_new_duckdb_table(cx: &mut TestAppContext) {
+    use saveslot_core::{ConnectionProfile, DuckDbOpenMode, DuckDbSettings};
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = DuckDbSettings::new(dir.path().join("phase19_import.duckdb"));
+    settings.open_mode = DuckDbOpenMode::Create;
+    let profile = ConnectionProfile::duckdb("import", settings);
+    let c = crate::ui_tests::connect_profile(cx, profile, None, |_| {});
+    let path = dir.path().join("people.csv");
+    std::fs::write(
+        &path,
+        "id,price,tags,joined\n1,12.50,\"[1, 2]\",2026-01-31\n2,0.125,[],2024-02-29\n",
+    )
+    .unwrap();
+    let db = c.conns.read_with(cx, |c, _| c.primary_database());
+    let req = cx.read(|cx| request_for(&c.conns, &db, "main", None, cx));
+    let d = cx
+        .update_window(c.window, |_, w, cx| open_import_dialog(req, w, cx))
+        .unwrap()
+        .expect("the dialog opens");
+    set_file(cx, &c, &d, &path);
+    let table = "phase19_ui_import";
+    cx.update_window(c.window, |_, w, cx| {
+        d.update(cx, |d, cx| d.set_new_table_for_test(table, w, cx))
+    })
+    .unwrap();
+    let ddl = cx.read(|cx| d.read(cx).ddl_for_test(cx));
+    for part in [
+        "\"id\" integer",
+        "\"price\" DECIMAL(38,10)",
+        "\"tags\" JSON",
+        "\"joined\" date",
+    ] {
+        assert!(ddl.contains(part), "{part} in {ddl}");
+    }
+    match import(cx, &c, &d) {
+        ImportStatus::Done(o) => assert_eq!((o.summary.loaded, o.summary.rejected), (2, 0)),
+        other => panic!("{other:?}"),
+    }
+    let session = c.conns.read_with(cx, |p, _| p.session.clone());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let sql = format!("SELECT id, price, tags, joined FROM {table} ORDER BY id");
+    cx.background_executor
+        .spawn(async move {
+            let _ = tx.send(session.query(&sql, 10).await);
+        })
+        .detach();
+    let mut result = None;
+    wait_for(cx, "rows read back", |_| {
+        result = rx.try_recv().ok();
+        result.is_some()
+    });
+    let rows: Vec<Vec<String>> = result
+        .unwrap()
+        .unwrap()
+        .rows
+        .iter()
+        .map(|r| {
+            r.iter()
+                .map(|c| c.as_str().unwrap_or("-").to_owned())
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ["1", "12.5000000000", "[1, 2]", "2026-01-31"],
+            ["2", "0.1250000000", "[]", "2024-02-29"]
+        ]
+    );
+}

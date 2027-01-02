@@ -984,6 +984,11 @@ impl PagedTableDelegate {
         self.session.info().engine
     }
 
+    /// The connection the grid reads through.
+    pub fn session(&self) -> SessionHandle {
+        self.session.clone()
+    }
+
     pub fn status(&self) -> StatusInfo {
         let end = self.end_row;
         let total = match (self.exact_count, end, self.estimate()) {

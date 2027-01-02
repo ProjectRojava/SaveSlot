@@ -2,11 +2,12 @@
 //! Statement builders (`page`, `edit`) take a `&dyn Dialect`; catalog queries stay in the drivers.
 //!
 //! Every engine binds values as text with `$n` placeholders. PostgreSQL and CockroachDB cast in
-//! SQL (`$n::text::<type>`); SQLite binds the text and lets the column's affinity convert it (a
+//! SQL (`$n::text::<type>`), as DuckDB does (`$n::VARCHAR::<type>`); SQLite binds the text and lets the column's affinity convert it (a
 //! `CAST` would silently turn invalid input such as `abc` into `0`).
 
 use crate::engine::EngineKind;
 use crate::error::CoreError;
+use crate::page::Dir;
 
 pub trait Dialect: Send + Sync + std::fmt::Debug {
     fn engine(&self) -> EngineKind;
@@ -24,6 +25,19 @@ pub trait Dialect: Send + Sync + std::fmt::Debug {
     /// How the engine folds an unquoted identifier, for name lookups.
     fn fold_case(&self, name: &str) -> String {
         name.to_lowercase()
+    }
+
+    /// The text to write when `value` is put into a column of `type_name`: `value` itself, unless
+    /// the engine would not read it as what was typed.
+    fn stored_text(&self, _type_name: &str, value: String) -> String {
+        value
+    }
+
+    /// A query that fails, with the engine's reason, when `$1` is not a value of `type_name`: asked
+    /// before such a value becomes a pending change. `None` for types whose editor or server check
+    /// is enough.
+    fn cast_check_sql(&self, _type_name: &str) -> Option<String> {
+        None
     }
 
     /// `expr` as text, the same text the driver returns for the value (used by the page query and
@@ -70,6 +84,19 @@ pub trait Dialect: Send + Sync + std::fmt::Debug {
     /// Where `ORDER BY x ASC` puts NULLs without a `NULLS FIRST/LAST` clause (ADR-035): PostgreSQL
     /// last, CockroachDB and SQLite first. `DESC` puts them at the other end.
     fn nulls_first_when_ascending(&self) -> bool;
+
+    /// What follows a sort column of a page to put NULLs where
+    /// [`nulls_first_when_ascending`](Self::nulls_first_when_ascending) says. Empty where that is
+    /// the engine's default for both directions: the clause would stop an index from serving the
+    /// sort there.
+    fn order_nulls(&self, _dir: Dir) -> &'static str {
+        ""
+    }
+
+    /// Why a column of this type cannot be written: its text does not give the same value back.
+    fn read_only_type(&self, _type_name: &str) -> Option<&'static str> {
+        None
+    }
 
     /// `a` equals `b`, a NULL being equal to a NULL (the optimistic checks of edits).
     fn not_distinct(&self, a: &str, b: &str) -> String {
@@ -154,6 +181,7 @@ pub fn dialect_for(engine: EngineKind) -> &'static dyn Dialect {
         EngineKind::Sqlite => &SqliteDialect,
         EngineKind::Postgres => &PostgresDialect,
         EngineKind::MySql | EngineKind::MariaDb => crate::mysql::dialect_for_server(engine, ""),
+        EngineKind::DuckDb => &crate::duckdb::DuckDbDialect,
     }
 }
 
@@ -303,6 +331,20 @@ impl Dialect for SqliteDialect {
         format!(
             "CASE WHEN typeof({expr}) = 'blob' THEN '\\x' || lower(hex({expr})) ELSE CAST({expr} AS TEXT) END"
         )
+    }
+    /// SQLite has no boolean type: a `BOOLEAN` column holds 1 and 0, and the text `true` or `t`
+    /// stored in it counts as false.
+    fn stored_text(&self, type_name: &str, value: String) -> String {
+        if crate::classify(type_name) == crate::TypeClass::Bool {
+            let is = |words: [&str; 2]| words.iter().any(|w| value.eq_ignore_ascii_case(w));
+            if is(["true", "t"]) {
+                return "1".to_owned();
+            }
+            if is(["false", "f"]) {
+                return "0".to_owned();
+            }
+        }
+        value
     }
     fn typed_param(&self, n: usize, _type_name: &str) -> String {
         format!("${n}")

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build a release archive for the current platform: dist/saveslot-<version>-<os>-<arch>.{tar.gz,zip}
-# plus a .sha256 next to it. Used by the release workflow; runnable by hand.
+# plus a .sha256 next to it. macOS also gets a disk image (.dmg) with its own .sha256.
+# Used by the release workflow; runnable by hand.
 #
 #   scripts/package.sh                 # builds with --locked --release
 #   TARGET=aarch64-apple-darwin scripts/package.sh   # cross-target (the target must be installed)
@@ -64,10 +65,26 @@ if [ "$OS" = macos ]; then
 fi
 
 cd dist
+# Writes FILE.sha256 next to FILE and prints it.
+checksum() {
+  if command -v sha256sum >/dev/null; then sha256sum "$1" > "$1.sha256"; else shasum -a 256 "$1" > "$1.sha256"; fi
+  echo "built dist/$1"; cat "$1.sha256"
+}
+
 if [ "$OS" = windows ]; then
   ARCHIVE="$NAME.zip"; rm -f "$ARCHIVE"; (cd "$NAME" && 7z a -tzip "../$ARCHIVE" . >/dev/null)
 else
   ARCHIVE="$NAME.tar.gz"; tar -czf "$ARCHIVE" "$NAME"
 fi
-if command -v sha256sum >/dev/null; then sha256sum "$ARCHIVE" > "$ARCHIVE.sha256"; else shasum -a 256 "$ARCHIVE" > "$ARCHIVE.sha256"; fi
-echo "built dist/$ARCHIVE"; cat "$ARCHIVE.sha256"
+checksum "$ARCHIVE"
+
+if [ "$OS" = macos ]; then
+  # The app beside a link to Applications, so installing is one drag. The licences travel with it.
+  STAGE=$(mktemp -d)
+  ditto "$NAME/SaveSlot.app" "$STAGE/SaveSlot.app"
+  ln -s /Applications "$STAGE/Applications"
+  cp "$NAME/LICENSE" "$NAME/THIRD-PARTY-NOTICES.md" "$STAGE/"
+  hdiutil create -quiet -ov -volname "SaveSlot $VERSION" -srcfolder "$STAGE" -fs HFS+ -format UDZO "$NAME.dmg"
+  rm -rf "$STAGE"
+  checksum "$NAME.dmg"
+fi

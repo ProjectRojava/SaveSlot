@@ -93,7 +93,8 @@ fn save_all(s: &Store) {
     db.kv_set("layout", "a").unwrap();
 }
 
-/// Raise the format number of `name` by one, as a newer SaveSlot would, needing 0.11.0.
+/// Give `name` a format one above what this version reads, as a newer SaveSlot would, needing
+/// 0.11.0.
 fn make_newer(s: &Store, name: &str) {
     let path = path(s, name);
     if name == "saveslot.db" {
@@ -108,7 +109,11 @@ fn make_newer(s: &Store, name: &str) {
         .unwrap();
     } else {
         let mut doc: toml::Table = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        let version = doc["version"].as_integer().unwrap();
+        let version = match name {
+            // Written in an older format than the newest one read, when that one holds it all.
+            "connections.toml" => crate::connections::CONNECTIONS_VERSION.into(),
+            _ => doc["version"].as_integer().unwrap(),
+        };
         doc.insert("version".into(), (version + 1).into());
         doc.insert("needs".into(), "0.11.0".into());
         fs::write(&path, toml::to_string(&doc).unwrap()).unwrap();

@@ -75,6 +75,7 @@ pub const PIXEL_ICONS: &[(&str, &[u8])] = pixel_icons![
     "download",
     "ellipsis",
     "engine-cockroachdb",
+    "engine-duckdb",
     "engine-mariadb",
     "engine-mysql",
     "engine-mysql-wave",

@@ -5,13 +5,18 @@
 //! there the load undoes a new or replaced table itself. Tables `phase13e_load*` and
 //! `phase16i_load*`, dropped at the end.
 
-use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets, targets_skipping};
-use saveslot_core::load::{Creates, LoadColumn, LoadSpec, LoadTarget, create_table_sql};
-use saveslot_core::{Cell, EngineKind, ExecOptions, StatementOutcome, dialect_for};
+use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets};
+use saveslot_core::load::{Creates, LoadColumn, LoadSpec, LoadTarget, create_table_sql, infer};
+use saveslot_core::{Capabilities, Cell, EngineKind, ExecOptions, StatementOutcome, dialect_for};
 use saveslot_pg::SessionHandle;
 
 fn family(t: &Target) -> bool {
     MYSQL_FAMILY.contains(&t.engine)
+}
+
+/// Whether a refused row can be skipped: it takes a savepoint, which DuckDB does not have.
+fn skips(t: &Target) -> bool {
+    t.engine.capabilities().contains(Capabilities::SAVEPOINTS)
 }
 
 fn mysql_targets() -> impl Iterator<Item = Target> {
@@ -75,7 +80,8 @@ const COLS: &[(&str, &str)] = &[("id", "integer"), ("n", "integer"), ("t", "text
 
 #[test]
 fn a_load_finds_bad_rows_and_loads_the_rest() {
-    for t in targets() {
+    // DuckDB cannot skip a row; its own suite checks that it says so.
+    for t in targets().into_iter().filter(skips) {
         let s = t.connect();
         let table = "phase13e_load";
         create(&t, &s, table);
@@ -148,8 +154,8 @@ fn stopping_or_dropping_the_loader_rolls_back_what_was_not_committed() {
         let mut every = spec(table, COLS);
         every.commit_every = Some(100);
         let mut l = block_on(s.load(every)).unwrap();
-        block_on(l.batch(rows(0, 100), false)).unwrap();
-        block_on(l.batch(rows(100, 150), false)).unwrap();
+        block_on(l.batch(rows(0, 100), !skips(&t))).unwrap();
+        block_on(l.batch(rows(100, 150), !skips(&t))).unwrap();
         drop(l);
         assert_eq!(
             scalar(&t, &s, &count).as_deref(),
@@ -162,9 +168,32 @@ fn stopping_or_dropping_the_loader_rolls_back_what_was_not_committed() {
         let mut again = spec(table, COLS);
         again.truncate = true;
         let mut l = block_on(s.load(again)).unwrap();
-        block_on(l.batch(rows(500, 503), false)).unwrap();
+        block_on(l.batch(rows(500, 503), !skips(&t))).unwrap();
         assert_eq!(block_on(l.finish()).unwrap(), 3);
         assert_eq!(scalar(&t, &s, &count).as_deref(), Some("3"), "{}", t.name());
+        t.drop_table(&s, table);
+    }
+}
+
+#[test]
+fn true_and_false_from_a_file_count_as_such_in_a_new_table() {
+    for t in targets() {
+        let s = t.connect();
+        let table = "phase19_load_bool";
+        t.drop_table(&s, table);
+        // The type the import guesses for these values, as it creates the table.
+        let values = ["true", "f", "TRUE"];
+        let ty = infer(values.map(Some)).type_name(t.engine);
+        let mut sp = spec(table, &[("ok", ty)]);
+        sp.creates = Some(Creates::NewTable);
+        sp.setup_sql = vec![create_table_sql(dialect_for(t.engine), &sp.target).unwrap()];
+        let mut l = block_on(s.load(sp)).expect("create and load");
+        let batch = values.map(|v| vec![Cell::text(v)]).to_vec();
+        let r = block_on(l.batch(batch, !skips(&t))).unwrap();
+        assert_eq!(r.loaded, 3, "{}: {:?}", t.name(), r.failed);
+        block_on(l.finish()).unwrap();
+        let trues = format!("SELECT count(*) FROM {table} WHERE ok");
+        assert_eq!(scalar(&t, &s, &trues).as_deref(), Some("2"), "{}", t.name());
         t.drop_table(&s, table);
     }
 }
@@ -189,7 +218,7 @@ fn a_new_table_is_created_in_the_load_and_bytes_load_as_bytes() {
                 vec![Cell::text("1"), Cell::text("\\x00ff10")],
                 vec![Cell::text("2"), Cell::Null],
             ],
-            false,
+            !skips(&t),
         ))
         .unwrap();
         assert_eq!(r.loaded, 2, "{}: {:?}", t.name(), r.failed);
@@ -230,10 +259,9 @@ fn read_only_sessions_refuse_to_load() {
 /// back as they were (CockroachDB would otherwise commit the DDL on its own, ADR-051).
 #[test]
 fn a_rolled_back_load_undoes_its_create_and_drop() {
-    for t in targets_skipping(
-        &MYSQL_FAMILY,
-        "their DDL commits by itself; the replacement test below covers what they can undo",
-    ) {
+    for t in targets().into_iter().filter(|t| !family(t)) {
+        // MySQL and MariaDB: their DDL commits by itself; the replacement test below covers
+        // what they can undo.
         let s = t.connect();
         let (new, old) = ("phase13h_load_new", "phase13h_load_old");
         for sql in [

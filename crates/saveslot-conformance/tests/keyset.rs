@@ -4,7 +4,7 @@
 //! must reproduce the full `ORDER BY` result: no row skipped, none repeated, NULLs where the engine
 //! sorts them. Tables are prefixed `phase12_keyset_` and dropped at the end.
 
-use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_conformance::{Target, block_on, exec, ok, targets, targets_skipping};
 use saveslot_core::{
     Dir, KeyColumn, PageRequest, RelationKind, RelationRef, Seek, build_keyset_query, dialect_for,
     key_order, key_sort, key_values,
@@ -319,7 +319,10 @@ fn plan(
 #[test]
 fn keyset_pages_are_read_from_an_index_without_a_sort() {
     const TABLE: &str = "phase12_keyset_index";
-    for t in targets() {
+    for t in targets_skipping(
+        &[saveslot_core::EngineKind::DuckDb],
+        "DuckDB reads by scanning: it has no index that gives rows in order",
+    ) {
         let s = t.connect();
         t.drop_table(&s, TABLE);
         let create = format!("CREATE TABLE {TABLE} (id int PRIMARY KEY, n int NOT NULL, pad text)");

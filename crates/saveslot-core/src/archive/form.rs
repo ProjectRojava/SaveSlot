@@ -20,11 +20,12 @@ pub const ARCHIVE_NEEDS: &str = "0.10.0";
 const COLORS: &str = "editor.colors";
 
 /// The keys of a connection, as `ConnectionProfile` writes them.
-const CONNECTION_KEYS: [&str; 21] = [
+const CONNECTION_KEYS: [&str; 22] = [
     "id",
     "name",
     "engine",
     "sqlite",
+    "duckdb",
     "ddl",
     "color",
     "folder",

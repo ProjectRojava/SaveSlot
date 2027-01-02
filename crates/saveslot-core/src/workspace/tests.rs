@@ -285,6 +285,28 @@ fn the_key_of_an_existing_data_source_does_not_change() {
     );
 }
 
+#[test]
+fn a_duckdb_data_source_keeps_its_relative_path_and_has_a_key_of_its_own() {
+    let workspace = Uuid::parse_str("5b0a3c2e-0000-4000-8000-000000000001").unwrap();
+    let file = |path: &str| {
+        let mut p = ConnectionProfile::duckdb("Shop", crate::DuckDbSettings::new(path));
+        p.id = Uuid::parse_str(ID).unwrap();
+        p
+    };
+    let p = file("db/shop.duckdb");
+    let (_, read) = {
+        let text = toml::to_string(&crate::SavedProfile(&p)).unwrap();
+        (text.clone(), read_entry(text.parse().unwrap()).unwrap())
+    };
+    assert_eq!(
+        read.file_path(),
+        Some(std::path::Path::new("db/shop.duckdb"))
+    );
+    let mut other = file("db/other.duckdb");
+    other.database = p.database.clone();
+    assert_ne!(secret_key(workspace, &p), secret_key(workspace, &other));
+}
+
 fn ddl_source(path: &str) -> ConnectionProfile {
     let mut p = ConnectionProfile::ddl_folder(
         "Shop schema",

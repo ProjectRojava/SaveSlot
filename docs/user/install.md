@@ -30,7 +30,7 @@ Without Vulkan SaveSlot cannot open its window. Some virtual machines and remote
 
 ## macOS
 
-Unpack the `.tar.gz` and move `SaveSlot.app` to Applications. The app is not signed by a registered developer or notarised, so macOS blocks its first start. Try to open it once, then go to **System Settings → Privacy & Security** and choose **Open Anyway**. Or remove the quarantine flag once:
+Open the `.dmg` and drag `SaveSlot` to Applications (or unpack the `.tar.gz` and move `SaveSlot.app` there; releases before 0.11 have only the `.tar.gz`). The app is not signed by a registered developer or notarised, so macOS blocks its first start. Try to open it once, then go to **System Settings → Privacy & Security** and choose **Open Anyway**. Or remove the quarantine flag once:
 
 ```bash
 xattr -dr com.apple.quarantine /Applications/SaveSlot.app

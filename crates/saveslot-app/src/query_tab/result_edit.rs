@@ -37,6 +37,7 @@ fn reason_text(e: &NotEditable) -> String {
         NotEditable::Grouped => t!("result-edit-grouped"),
         NotEditable::SetOperation => t!("result-edit-set-operation"),
         NotEditable::Derived => t!("result-edit-derived"),
+        NotEditable::OriginsUnknown => t!("result-edit-origins-unknown"),
         NotEditable::NoTableColumns => t!("result-edit-no-table-columns"),
         NotEditable::SeveralTables => t!("result-edit-several-tables"),
         NotEditable::UnknownTable => t!("result-edit-unknown-table"),
@@ -66,7 +67,7 @@ impl QueryTab {
             return EditStatus::ReadOnly(t!("result-edit-read-only-connection"));
         }
         let shape = saveslot_lang::query_shape(sql, saveslot_lang::sql_dialect(info.engine));
-        if let Some(e) = NotEditable::of_shape(shape) {
+        if let Some(e) = NotEditable::of_statement(shape, info.capabilities) {
             return EditStatus::ReadOnly(reason_text(&e));
         }
         let origins: Vec<Option<ColumnOrigin>> =
@@ -218,7 +219,14 @@ impl QueryTab {
             .unwrap_or_default();
         // A pending value is edited further; otherwise the loaded one.
         let value = d.raw(row, col).flatten();
-        let kind = editor_kind(d.class(col), d.category(col), &ty, &[], value.as_deref());
+        let kind = editor_kind(
+            d.engine(),
+            d.class(col),
+            d.category(col),
+            &ty,
+            &[],
+            value.as_deref(),
+        );
         let on_save: SaveFn = Rc::new(move |input, w, cx| {
             table
                 .update(cx, |t, tcx| {

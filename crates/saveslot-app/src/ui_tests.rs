@@ -1570,7 +1570,9 @@ fn a_failed_refresh_keeps_the_old_model_and_other_databases_still_work(cx: &mut 
 fn a_new_sqlite_file_connection_opens_the_main_window_and_lists_its_tables(
     cx: &mut TestAppContext,
 ) {
-    use saveslot_core::{Capabilities, SqliteOpenMode};
+    use saveslot_core::Capabilities;
+
+    use crate::form_model::FileMode;
     let store = setup(cx);
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("phase10_app.sqlite");
@@ -1588,7 +1590,7 @@ fn a_new_sqlite_file_connection_opens_the_main_window_and_lists_its_tables(
             let mut v = f.values(cx);
             v.engine = EngineKind::Sqlite;
             v.file_path = file.to_string_lossy().into_owned();
-            v.open_mode = SqliteOpenMode::Create;
+            v.open_mode = FileMode::Create;
             f.set_values(&v, w, cx);
         })
     })
@@ -1655,6 +1657,265 @@ fn a_new_sqlite_file_connection_opens_the_main_window_and_lists_its_tables(
         has_label(&rows(cx, &c), "phase10_items")
     });
     assert!(has_label(&rows(cx, &c), "main"));
+}
+
+/// Phase 19: "In memory" is offered for DuckDB only, and leaves with it.
+#[gpui_kit::test]
+fn the_duckdb_form_offers_in_memory_and_drops_it_for_sqlite(cx: &mut TestAppContext) {
+    use crate::form_model::FileMode;
+    let _store = setup(cx);
+    let (window, view) = open(cx);
+    let conns = view.read_with(cx, |v, _| v.connections.clone());
+    cx.update_window(window, |_, w, cx| {
+        conns.update(cx, |m, cx| m.new_connection(w, cx))
+    })
+    .unwrap();
+    let form = conns.read_with(cx, |m, _| m.form()).expect("form is open");
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            f.set_engine_for_test(EngineKind::DuckDb, w, cx);
+            let mut v = f.values(cx);
+            v.open_mode = FileMode::Memory;
+            f.set_values(&v, w, cx);
+        })
+    })
+    .unwrap();
+    let mode = |cx: &mut TestAppContext| form.read_with(cx, |f, cx| f.values(cx).open_mode);
+    assert_eq!(mode(cx), FileMode::Memory);
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| f.set_engine_for_test(EngineKind::Sqlite, w, cx))
+    })
+    .unwrap();
+    assert_eq!(mode(cx), FileMode::ReadWrite);
+}
+
+/// The end of a long connection error often says what to do, so it must not be cut off.
+#[gpui_kit::test]
+fn a_long_connection_error_wraps_inside_the_window(cx: &mut TestAppContext) {
+    let _store = setup(cx);
+    let dir = tempfile::tempdir().unwrap();
+    // Not a database, and the error repeats its path. The folder keeps the whole path within what
+    // Windows allows, and does not end in a space, which Windows drops.
+    let folder = "a long folder name ".repeat(9);
+    let folder = dir.path().join(folder.trim_end());
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("phase19.sqlite");
+    std::fs::write(&file, "not a database ".repeat(1000)).unwrap();
+    let (window, view) = open(cx);
+    let manager = view.read_with(cx, |v, _| v.connections.clone());
+    cx.update_window(window, |_, w, cx| {
+        manager.update(cx, |m, cx| m.new_connection(w, cx))
+    })
+    .unwrap();
+    let form = manager
+        .read_with(cx, |m, _| m.form())
+        .expect("form is open");
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            f.set_engine_for_test(EngineKind::Sqlite, w, cx);
+            let mut v = f.values(cx);
+            v.file_path = file.to_string_lossy().into_owned();
+            f.set_values(&v, w, cx);
+        })
+    })
+    .unwrap();
+    form.update(cx, |f, cx| f.save(cx));
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        manager.update(cx, |m, cx| m.connect_selected(w, cx))
+    })
+    .unwrap();
+    wait_for(cx, "the refusal", |cx| {
+        manager.read_with(cx, |m, _| m.failure_title().is_some())
+    });
+    manager.update(cx, |m, cx| m.show_failure_details_for_test(cx));
+    let mut vcx = gpui_kit::VisualTestContext::from_window(window, cx);
+    vcx.update(|w, _| w.refresh());
+    vcx.run_until_parked();
+    let details = vcx
+        .debug_bounds("failure-details")
+        .expect("the details are drawn");
+    let width = vcx.update(|w, _| w.viewport_size().width);
+    assert!(details.right() <= width, "{details:?} in {width:?}");
+}
+
+/// The status bar says "Local file" for a database file. In memory there is none to speak of.
+#[gpui_kit::test]
+fn a_database_in_memory_is_not_called_a_local_file(cx: &mut TestAppContext) {
+    use crate::form_model::FileMode;
+    let _store = setup(cx);
+    let (window, view) = open(cx);
+    let manager = view.read_with(cx, |v, _| v.connections.clone());
+    cx.update_window(window, |_, w, cx| {
+        manager.update(cx, |m, cx| m.new_connection(w, cx))
+    })
+    .unwrap();
+    let form = manager
+        .read_with(cx, |m, _| m.form())
+        .expect("form is open");
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            f.set_engine_for_test(EngineKind::DuckDb, w, cx);
+            let mut v = f.values(cx);
+            v.open_mode = FileMode::Memory;
+            f.set_values(&v, w, cx);
+        })
+    })
+    .unwrap();
+    form.update(cx, |f, cx| f.save(cx));
+    cx.run_until_parked();
+    cx.update_window(window, |_, w, cx| {
+        manager.update(cx, |m, cx| m.connect_selected(w, cx))
+    })
+    .unwrap();
+    wait_for(cx, "main window", |cx| {
+        view.read_with(cx, |v, _| matches!(v.screen, Screen::MainWindow))
+    });
+    let mut vcx = gpui_kit::VisualTestContext::from_window(window, cx);
+    vcx.update(|w, _| w.refresh());
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("status-health").is_none());
+}
+
+/// Phase 19: a DuckDB file made through the form is browsed, a cell is edited and applied, and the
+/// file holds the new value.
+#[gpui_kit::test]
+fn a_duckdb_file_made_in_the_form_is_edited_and_applied(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use crate::form_model::FileMode;
+    use saveslot_core::CellInput;
+    let store = setup(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("phase19_app.duckdb");
+    let (window, view) = open(cx);
+    let manager = view.read_with(cx, |v, _| v.connections.clone());
+    cx.update_window(window, |_, w, cx| {
+        manager.update(cx, |m, cx| m.new_connection(w, cx))
+    })
+    .unwrap();
+    let form = manager
+        .read_with(cx, |m, _| m.form())
+        .expect("form is open");
+    cx.update_window(window, |_, w, cx| {
+        form.update(cx, |f, cx| {
+            f.set_engine_for_test(EngineKind::DuckDb, w, cx);
+            let mut v = f.values(cx);
+            v.file_path = file.to_string_lossy().into_owned();
+            v.open_mode = FileMode::Create;
+            f.set_values(&v, w, cx);
+        })
+    })
+    .unwrap();
+    form.update(cx, |f, cx| f.save(cx));
+    cx.run_until_parked();
+    let saved = store.load_connections().profiles;
+    assert_eq!(
+        saved.len(),
+        1,
+        "{:?}",
+        form.read_with(cx, |f, _| f.error.clone())
+    );
+    assert_eq!(saved[0].engine, EngineKind::DuckDb);
+    assert_eq!(
+        cx.update(|cx| cx.global::<AppState>().settings.state.recent_files.clone()),
+        vec![file.clone()]
+    );
+
+    cx.update_window(window, |_, w, cx| {
+        manager.update(cx, |m, cx| m.connect_selected(w, cx))
+    })
+    .unwrap();
+    wait_for(cx, "main window", |cx| {
+        view.read_with(cx, |v, _| matches!(v.screen, Screen::MainWindow))
+    });
+    assert!(file.is_file(), "create mode made the file");
+    let ws = view.read_with(cx, |v, _| v.main_window.clone().unwrap());
+    let sidebar = ws.read_with(cx, |w, _| w.sidebar.clone());
+    let conns = ws.read_with(cx, |w, _| w.conns.clone());
+    let c = Connected {
+        window,
+        view,
+        sidebar,
+        conns,
+        ws,
+    };
+    let session = c.conns.read_with(cx, |p, _| p.session.clone());
+    let done = Arc::new(AtomicBool::new(false));
+    let (flag, running) = (done.clone(), session.clone());
+    cx.background_executor
+        .spawn(async move {
+            for sql in [
+                "CREATE TABLE phase19_items (id INTEGER PRIMARY KEY, name VARCHAR)",
+                "INSERT INTO phase19_items VALUES (1, 'one'), (2, 'two')",
+            ] {
+                let r = running
+                    .execute(sql, saveslot_core::ExecOptions::default())
+                    .await;
+                assert!(r.is_ok(), "{sql}");
+            }
+            flag.store(true, Ordering::SeqCst);
+        })
+        .detach();
+    wait_for(cx, "table created", |_| done.load(Ordering::SeqCst));
+    c.sidebar.update(cx, |s, cx| s.refresh(cx));
+    wait_for(cx, "table listed", |cx| {
+        has_label(&rows(cx, &c), "phase19_items")
+    });
+
+    let target = saveslot_core::RelationRef {
+        database: c.conns.read_with(cx, |p, _| p.primary_database()),
+        schema: "main".into(),
+        name: "phase19_items".into(),
+        kind: saveslot_core::RelationKind::Table,
+    };
+    cx.update_window(c.window, |_, w, cx| {
+        c.ws.update(cx, |ws, cx| {
+            ws.open_relation(target, crate::tabs::SubView::Data, w, cx)
+        })
+    })
+    .unwrap();
+    let data = c.ws.read_with(cx, |w, cx| {
+        w.tabs
+            .last()
+            .unwrap()
+            .table_view()
+            .unwrap()
+            .read(cx)
+            .data
+            .clone()
+    });
+    wait_for(cx, "ready", |cx| data.read_with(cx, |d, _| d.is_ready()));
+    let table = data.read_with(cx, |d, _| d.table_for_test().unwrap());
+    wait_for(cx, "described", |cx| {
+        table.read_with(cx, |t, _| t.delegate().description().is_some())
+    });
+    table.update(cx, |t, _| {
+        t.delegate_mut()
+            .set_input(0, 1, CellInput::Value("uno".into()))
+            .expect("the cell is editable")
+    });
+    let plan = data.read_with(cx, |d, cx| d.plan(cx)).expect("a plan");
+    cx.update_window(c.window, |_, w, cx| {
+        data.update(cx, |d, cx| d.apply(plan, w, cx))
+    })
+    .unwrap();
+    wait_for(cx, "applied", |cx| !data.read_with(cx, |d, _| d.applying()));
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    cx.background_executor
+        .spawn(async move {
+            let sql = "SELECT name FROM phase19_items WHERE id = 1";
+            let read = session.query_params(sql, vec![]).await.expect("read back");
+            let _ = tx.send(read.rows[0][0].as_str().map(str::to_owned));
+        })
+        .detach();
+    let mut read = None;
+    wait_for(cx, "read back", |_| {
+        read = rx.try_recv().ok();
+        read.is_some()
+    });
+    assert_eq!(read, Some(Some("uno".to_owned())));
 }
 
 #[gpui_kit::test]

@@ -85,6 +85,10 @@ fn plan(
 #[test]
 fn dropping_a_table_with_three_dependent_views_lists_all_three() {
     for t in targets() {
+        if t.engine == EngineKind::DuckDb {
+            eprintln!("SKIP DuckDB: what depends on what arrives in DuckDB plan 5");
+            continue;
+        }
         let s = t.connect();
         let p = "phase14_drop_views";
         let views: Vec<String> = [3, 2, 1]
@@ -140,6 +144,10 @@ fn dropping_a_table_with_three_dependent_views_lists_all_three() {
 #[test]
 fn what_uses_a_sequence_or_a_referenced_table_is_listed() {
     for t in targets() {
+        if t.engine == EngineKind::DuckDb {
+            eprintln!("SKIP DuckDB: what depends on what arrives in DuckDB plan 5");
+            continue;
+        }
         if t.engine == EngineKind::Sqlite || MYSQL_FAMILY.contains(&t.engine) {
             // SQLite has no sequences and MySQL no user types; foreign keys are covered by the
             // model's derived edges.

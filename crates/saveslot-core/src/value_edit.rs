@@ -7,8 +7,8 @@ use std::fmt::Write as _;
 
 use thiserror::Error;
 
-use crate::TypeClass;
 use crate::value::{ArrayItem, Scalar, TypeCategory, Value, parse};
+use crate::{CellInput, EngineKind, TypeClass};
 
 // ---- Choosing the editor ------------------------------------------------------------------------
 
@@ -35,11 +35,33 @@ pub enum EditorKind {
         width: u32,
     },
     Bool,
+    /// A DuckDB list, struct or map: its text, checked by the engine before it is stored.
+    Nested,
+}
+
+/// The stored value in place of `input` when both spell the same truth value, so that putting a
+/// `BOOLEAN` back is not a change: PostgreSQL sends `t`/`f` and DuckDB `true`/`false`, while the
+/// editor's buttons and the Space toggle each write one of the two.
+pub fn keep_stored_bool(class: TypeClass, original: Option<&str>, input: CellInput) -> CellInput {
+    let truth = |v: &str| match v {
+        "t" | "true" => Some(true),
+        "f" | "false" => Some(false),
+        _ => None,
+    };
+    match (&input, original) {
+        (CellInput::Value(new), Some(old))
+            if class == TypeClass::Bool && truth(new).is_some() && truth(new) == truth(old) =>
+        {
+            CellInput::Value(old.to_owned())
+        }
+        _ => input,
+    }
 }
 
 /// The editor for a column's value: by its type, with `enum_labels` when the type is an enum.
 /// Arrays the list cannot represent (several dimensions, explicit bounds) fall back to text.
 pub fn editor_kind(
+    engine: EngineKind,
     class: TypeClass,
     category: TypeCategory,
     type_name: &str,
@@ -49,8 +71,21 @@ pub fn editor_kind(
     if !enum_labels.is_empty() {
         return EditorKind::Enum(enum_labels.to_vec());
     }
-    // MySQL and MariaDB keep the labels in the column's type, `enum('a','b')`, not in a catalog.
-    if let Some(kind) = mysql_choice_kind(type_name) {
+    // DuckDB, MySQL and MariaDB keep the labels in the column's type, not in a catalog. DuckDB
+    // must not get MySQL's reading: its `BIT` is a string of bits, and a backslash in a label is
+    // a backslash.
+    if crate::dialect_for(engine)
+        .cast_check_sql(type_name)
+        .is_some()
+    {
+        return EditorKind::Nested;
+    }
+    if engine == EngineKind::DuckDb {
+        let labels = crate::duckdb::enum_labels(type_name);
+        if !labels.is_empty() {
+            return EditorKind::Enum(labels);
+        }
+    } else if let Some(kind) = mysql_choice_kind(type_name) {
         return kind;
     }
     match (class, category) {
@@ -548,8 +583,27 @@ pub fn array_literal(items: &[Option<String>]) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_boolean_put_back_in_another_spelling_is_the_stored_value() {
+        let v = |x: &str| CellInput::Value(x.to_owned());
+        let keep = |class, original: Option<&str>, input: &str| {
+            keep_stored_bool(class, original, v(input))
+        };
+        assert_eq!(keep(TypeClass::Bool, Some("true"), "t"), v("true"));
+        assert_eq!(keep(TypeClass::Bool, Some("f"), "false"), v("f"));
+        // A real change, a stored NULL and a column that is not boolean stay as typed.
+        assert_eq!(keep(TypeClass::Bool, Some("true"), "f"), v("f"));
+        assert_eq!(keep(TypeClass::Bool, None, "t"), v("t"));
+        assert_eq!(keep(TypeClass::Text, Some("t"), "true"), v("true"));
+        assert_eq!(
+            keep_stored_bool(TypeClass::Bool, Some("t"), CellInput::Null),
+            CellInput::Null
+        );
+    }
+
     fn kind_of(ty: &str, value: Option<&str>) -> EditorKind {
         editor_kind(
+            EngineKind::MySql,
             TypeClass::Other,
             TypeCategory::Scalar(Scalar::Other),
             ty,
@@ -572,6 +626,7 @@ mod tests {
         let given = vec!["sad".to_owned()];
         assert_eq!(
             editor_kind(
+                EngineKind::MySql,
                 TypeClass::Other,
                 TypeCategory::Scalar(Scalar::Other),
                 "enum('a')",
@@ -625,7 +680,7 @@ mod tests {
         use TypeCategory as C;
         let k = |class, cat, ty: &str, labels: &[&str], v: Option<&str>| {
             let labels: Vec<String> = labels.iter().map(|s| s.to_string()).collect();
-            editor_kind(class, cat, ty, &labels, v)
+            editor_kind(EngineKind::Postgres, class, cat, ty, &labels, v)
         };
         assert_eq!(
             k(
@@ -831,5 +886,35 @@ mod tests {
                 let _ = xml_pretty(&text);
             }
         }
+    }
+
+    #[test]
+    fn duckdb_types_named_like_mysqls_are_not_edited_as_mysqls() {
+        let kind = |engine, ty: &str| {
+            let other = TypeCategory::Scalar(Scalar::Other);
+            editor_kind(engine, TypeClass::Other, other, ty, &[], Some("0101"))
+        };
+        // MySQL's BIT editor writes a decimal, which would drop DuckDB's leading zeros.
+        assert_eq!(kind(EngineKind::DuckDb, "BIT"), EditorKind::Text);
+        assert_eq!(
+            kind(EngineKind::MySql, "bit(4)"),
+            EditorKind::Bit { width: 4 }
+        );
+        assert_eq!(
+            kind(EngineKind::DuckDb, r"ENUM('b\c', 'x')"),
+            EditorKind::Enum(vec![r"b\c".into(), "x".into()])
+        );
+    }
+
+    #[test]
+    fn a_nested_duckdb_type_has_an_editor_of_its_own() {
+        let kind = |engine, ty: &str| {
+            let other = TypeCategory::Scalar(Scalar::Other);
+            editor_kind(engine, TypeClass::Other, other, ty, &[], None)
+        };
+        for t in ["INTEGER[]", "STRUCT(a INTEGER)", "MAP(VARCHAR, INTEGER)"] {
+            assert_eq!(kind(EngineKind::DuckDb, t), EditorKind::Nested, "{t}");
+        }
+        assert_eq!(kind(EngineKind::DuckDb, "VARCHAR"), EditorKind::Text);
     }
 }

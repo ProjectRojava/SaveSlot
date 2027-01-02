@@ -174,6 +174,42 @@ fn a_single_table_result_is_edited_and_a_join_is_refused_on_sqlite(cx: &mut Test
     edit_a_single_table_result(cx, &c, "phase12_redit");
 }
 
+/// DuckDB (always runs) does not say which table a column comes from, so its results cannot be
+/// edited, and the line above them says so rather than blaming the query.
+#[gpui_kit::test]
+fn a_duckdb_result_says_why_it_cannot_be_edited(cx: &mut TestAppContext) {
+    use saveslot_core::{ConnectionProfile, DuckDbOpenMode, DuckDbSettings};
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = DuckDbSettings::new(dir.path().join("phase19_redit.duckdb"));
+    settings.open_mode = DuckDbOpenMode::Create;
+    let profile = ConnectionProfile::duckdb("redit", settings);
+    let c = crate::ui_tests::connect_profile(cx, profile, None, |_| {});
+    let q = new_query(cx, c.window, &c.ws, None);
+    run_sql(
+        cx,
+        &c,
+        &q,
+        "CREATE TABLE phase19_redit (id INTEGER PRIMARY KEY, v TEXT);\n\
+         INSERT INTO phase19_redit VALUES (1, 'a');",
+    );
+    run_sql(
+        cx,
+        &c,
+        &q,
+        "SELECT id, v FROM phase19_redit;\n\
+         SELECT a.id FROM phase19_redit a JOIN phase19_redit b ON a.id = b.id;",
+    );
+    let reason = |cx: &mut TestAppContext, tab| match status(cx, &q, tab) {
+        EditStatus::ReadOnly(r) => r,
+        other => panic!("result {tab} is {other:?}"),
+    };
+    assert_eq!(
+        reason(cx, 0),
+        "DuckDB does not say which table a result column comes from. Edit the rows in the table's data view."
+    );
+    assert!(reason(cx, 1).contains("joins tables"), "{}", reason(cx, 1));
+}
+
 #[gpui_kit::test]
 fn discarding_result_edits_to_disconnect_asks_the_next_question_once(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();

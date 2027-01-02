@@ -9,7 +9,9 @@ use saveslot_core::value_edit::EditorKind;
 
 use crate::data_tab::DataTab;
 use crate::data_ui_tests::{open_table, run_sql, val};
-use crate::edit_ui_tests::{db_rows, open_editable, open_sqlite_table, pending, sel, setup_table};
+use crate::edit_ui_tests::{
+    db_rows, open_editable, open_file_table, open_sqlite_table, pending, sel, setup_table,
+};
 use crate::ui_tests::{Connected, connect_main_window, wait_for};
 use crate::value_editor::ValueEditor;
 
@@ -386,4 +388,119 @@ fn mysql_enum_set_and_bit_columns_open_their_editors_and_store_what_they_show(
         );
         run_sql(cx, var, "drop table phase16_ve_types");
     }
+}
+
+/// DuckDB (always runs): a list, struct or map is edited in the dialog, which asks DuckDB whether
+/// the text is a value of the column before it becomes a pending change.
+#[gpui_kit::test]
+fn a_mistyped_duckdb_list_never_becomes_a_pending_change(cx: &mut TestAppContext) {
+    use saveslot_core::{ConnectionProfile, DuckDbOpenMode, DuckDbSettings};
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = DuckDbSettings::new(dir.path().join("phase19_nested.duckdb"));
+    settings.open_mode = DuckDbOpenMode::Create;
+    let (c, d, t) = open_file_table(
+        cx,
+        ConnectionProfile::duckdb("edit", settings),
+        "phase19_nested",
+        "CREATE TABLE phase19_nested (id INTEGER PRIMARY KEY, xs INTEGER[]); INSERT INTO phase19_nested VALUES (1, [7])",
+    );
+    wait_for(cx, "rows", |cx| {
+        t.read_with(cx, |t, _| t.delegate().effective_value(0, 1).is_some())
+    });
+    let dialog = |cx: &mut TestAppContext| {
+        cx.update_window(c.window, |_, w, cx| w.has_active_dialog(cx))
+            .unwrap()
+    };
+    let type_and_save = |cx: &mut TestAppContext, e: &Entity<ValueEditor>, text: &str| {
+        cx.update_window(c.window, |_, w, cx| {
+            e.update(cx, |e, cx| {
+                e.set_text_for_test(text, w, cx);
+                e.save_for_test(w, cx);
+            })
+        })
+        .unwrap();
+    };
+
+    // Enter opens the dialog rather than the cell, so nothing skips the check.
+    let e = open(cx, &c, &d, &t, (0, 1), false);
+    assert_eq!(
+        e.read_with(cx, |e, _| e.kind_for_test()),
+        EditorKind::Nested
+    );
+    type_and_save(cx, &e, "[1, 'x']");
+    wait_for(cx, "DuckDB's reason", |cx| {
+        e.read_with(cx, |e, _| e.message_for_test().is_some())
+    });
+    let reason = e.read_with(cx, |e, _| e.message_for_test().unwrap());
+    assert!(reason.contains("Could not convert string 'x'"), "{reason}");
+    assert!(dialog(cx), "the dialog stays open with the text");
+    assert_eq!(pending(cx, &t), 0);
+
+    type_and_save(cx, &e, "[1, 2]");
+    wait_for(cx, "the change", |cx| pending(cx, &t) == 1);
+    assert!(!dialog(cx));
+
+    // Typing on the cell and Tab go through the inline editor, which hands over to the dialog.
+    cx.update_window(c.window, |_, w, cx| {
+        d.update(cx, |d, cx| d.begin_inline(0, 1, Some("9".into()), w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(dialog(cx));
+    assert_eq!(t.read_with(cx, |t, _| t.delegate().editing_cell()), None);
+    let e = d.read_with(cx, |d, _| d.value_editor_for_test()).unwrap();
+    assert_eq!(
+        e.read_with(cx, |e, _| e.kind_for_test()),
+        EditorKind::Nested
+    );
+
+    // Text typed while the check is under way was not checked, so it is not saved.
+    cx.update_window(c.window, |_, w, cx| {
+        e.update(cx, |e, cx| {
+            e.set_text_for_test("[3]", w, cx);
+            e.save_for_test(w, cx);
+            e.set_text_for_test("[3, ", w, cx);
+        })
+    })
+    .unwrap();
+    wait_for(cx, "the check", |cx| {
+        e.read_with(cx, |e, _| !e.is_checking_for_test())
+    });
+    assert!(dialog(cx));
+    assert_eq!(
+        t.read_with(cx, |t, _| t.delegate().effective_value(0, 1)),
+        Some(Some("[1, 2]".to_owned()))
+    );
+
+    // Cancel while the check is under way: nothing is saved when it comes back.
+    cx.update_window(c.window, |_, w, cx| {
+        e.update(cx, |e, cx| {
+            e.set_text_for_test("[4]", w, cx);
+            e.save_for_test(w, cx);
+        });
+        w.close_dialog(cx);
+        d.update(cx, |d, _| d.forget_value_editor_for_test());
+    })
+    .unwrap();
+    drop(e);
+    // The session answers in order, so by this answer it has answered the check.
+    let session = t.read_with(cx, |t, _| t.delegate().session());
+    cx.foreground_executor()
+        .block_on(session.query_params("SELECT 1", Vec::new()))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        t.read_with(cx, |t, _| t.delegate().effective_value(0, 1)),
+        Some(Some("[1, 2]".to_owned()))
+    );
+
+    // NULL is not a value to check.
+    cx.update_window(c.window, |_, w, cx| {
+        d.update(cx, |d, cx| d.set_null(w, cx));
+    })
+    .unwrap();
+    assert_eq!(
+        t.read_with(cx, |t, _| t.delegate().effective_value(0, 1)),
+        Some(None)
+    );
 }

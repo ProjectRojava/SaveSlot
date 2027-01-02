@@ -620,10 +620,12 @@ fn booleans_cycle_true_false_null_and_long_values_use_the_inspector(cx: &mut Tes
     let flag = |cx: &mut TestAppContext, t: &Table| {
         t.read_with(cx, |t, _| t.delegate().effective_value(0, 1))
     };
-    for expect in [Some("false"), None, Some("true")] {
+    // Back at true, the cell holds the server's own `t` again and nothing is pending.
+    for expect in [Some("false"), None, Some("t")] {
         t.update(cx, |t, _| t.delegate_mut().toggle_bool(0, 1).unwrap());
         assert_eq!(flag(cx, &t), Some(expect.map(str::to_owned)));
     }
+    assert_eq!(pending(cx, &t), 0);
     // A multi-line value opens the inspector in edit mode instead of the inline input.
     sel(cx, &t, 1, 2);
     assert!(t.read_with(cx, |t, _| t.delegate().needs_inspector(1, 2)));
@@ -757,8 +759,6 @@ pub(crate) fn open_sqlite_table(
     sql: &'static str,
 ) -> (Connected, Entity<crate::data_tab::DataTab>, Table) {
     use saveslot_core::{ConnectionProfile, SqliteOpenMode, SqliteSettings};
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
     let profile = ConnectionProfile::sqlite(
         "edit",
         SqliteSettings {
@@ -768,6 +768,18 @@ pub(crate) fn open_sqlite_table(
             foreign_keys: true,
         },
     );
+    open_file_table(cx, profile, table, sql)
+}
+
+/// `table`, made by `sql` in the database file of `profile`, in a data tab once described.
+pub(crate) fn open_file_table(
+    cx: &mut TestAppContext,
+    profile: saveslot_core::ConnectionProfile,
+    table: &str,
+    sql: &'static str,
+) -> (Connected, Entity<crate::data_tab::DataTab>, Table) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     let c = crate::ui_tests::connect_profile(cx, profile, None, |_| {});
     let session = c.conns.read_with(cx, |p, _| p.session.clone());
     let done = Arc::new(AtomicBool::new(false));
@@ -1020,4 +1032,109 @@ fn applying_changes_is_one_action_with_the_re_read(cx: &mut TestAppContext) {
         "SAVESLOT_TEST_PG_URL",
         "drop table if exists phase16_apply_timing",
     );
+}
+
+/// Enter and F2 also edit the selected cell. Pressed inside the editor they must not open it again,
+/// which would put the stored value back over the typed one, or open another cell's editor after an
+/// arrow key has moved the selection.
+#[gpui_kit::test]
+fn enter_in_the_cell_editor_keeps_what_was_typed(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let (c, d, t) = open_sqlite_table(
+        cx,
+        dir.path(),
+        "phase19_enter",
+        "CREATE TABLE phase19_enter (id INTEGER PRIMARY KEY, note TEXT); INSERT INTO phase19_enter VALUES (1, 'one'), (2, 'two')",
+    );
+    wait_for(cx, "rows", |cx| val(cx, &t, 0, 1).is_some());
+    cx.update_window(c.window, |_, w, _| w.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    begin(cx, &c, &d, &t, 0, 1);
+    cx.update_window(c.window, |_, w, cx| w.render_frame(cx))
+        .unwrap();
+    cx.simulate_input(c.window, "Z");
+    crate::keymap_ui_tests::tap(cx, c.window, "f2");
+    crate::keymap_ui_tests::tap(cx, c.window, "down");
+    crate::keymap_ui_tests::tap(cx, c.window, "enter");
+    cx.run_until_parked();
+    assert_eq!(cv(cx, &t, 0, 1), Some(("oneZ".into(), EditState::Modified)));
+    assert_eq!(t.read_with(cx, |t, _| t.delegate().editing_cell()), None);
+}
+
+/// DuckDB (always runs): it sends `true` where the editor's buttons send `t`, so putting a
+/// `BOOLEAN` back to its stored value must leave nothing to apply.
+#[gpui_kit::test]
+fn a_duckdb_boolean_set_to_its_own_value_is_not_a_change(cx: &mut TestAppContext) {
+    use saveslot_core::{ConnectionProfile, DuckDbOpenMode, DuckDbSettings};
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = DuckDbSettings::new(dir.path().join("phase19_bool.duckdb"));
+    settings.open_mode = DuckDbOpenMode::Create;
+    let profile = ConnectionProfile::duckdb("edit", settings);
+    let (_c, _d, t) = open_file_table(
+        cx,
+        profile,
+        "phase19_bool",
+        "CREATE TABLE phase19_bool (id INTEGER PRIMARY KEY, ok BOOLEAN); INSERT INTO phase19_bool VALUES (1, true)",
+    );
+    let set = |cx: &mut TestAppContext, v: &str| {
+        t.update(cx, |t, _| {
+            t.delegate_mut()
+                .set_input(0, 1, CellInput::Value(v.into()))
+                .unwrap()
+        });
+    };
+    wait_for(cx, "rows", |cx| {
+        t.read_with(cx, |t, _| t.delegate().effective_value(0, 1).is_some())
+    });
+    set(cx, "t");
+    assert_eq!(pending(cx, &t), 0);
+    set(cx, "f");
+    assert_eq!(pending(cx, &t), 1);
+    set(cx, "t");
+    assert_eq!(pending(cx, &t), 0);
+}
+
+/// SQLite (always runs): it has no boolean type and reads the text `true` as false, so a
+/// `BOOLEAN` cell takes 1 and 0, from Space and from the editor's `t` and `f` alike.
+#[gpui_kit::test]
+fn a_sqlite_boolean_takes_one_or_zero(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_c, _d, t) = open_sqlite_table(
+        cx,
+        dir.path(),
+        "phase19_bool_lite",
+        "CREATE TABLE phase19_bool_lite (id INTEGER PRIMARY KEY, ok BOOLEAN); INSERT INTO phase19_bool_lite VALUES (1, 1), (2, 'true')",
+    );
+    wait_for(cx, "rows", |cx| {
+        t.read_with(cx, |t, _| t.delegate().effective_value(0, 1).is_some())
+    });
+    let value =
+        |cx: &mut TestAppContext| t.read_with(cx, |t, _| t.delegate().effective_value(0, 1));
+    for expect in [Some("0"), None, Some("1")] {
+        t.update(cx, |t, _| t.delegate_mut().toggle_bool(0, 1).unwrap());
+        assert_eq!(value(cx), Some(expect.map(str::to_owned)));
+    }
+    assert_eq!(pending(cx, &t), 0);
+    for (typed, stored, changes) in [("t", "1", 0), ("f", "0", 1)] {
+        t.update(cx, |t, _| {
+            t.delegate_mut()
+                .set_input(0, 1, CellInput::Value(typed.into()))
+                .unwrap()
+        });
+        assert_eq!(value(cx), Some(Some(stored.to_owned())));
+        assert_eq!(pending(cx, &t), changes);
+    }
+    // Text left in a cell by an earlier version is repaired by setting it again.
+    t.update(cx, |t, _| {
+        t.delegate_mut()
+            .set_input(1, 1, CellInput::Value("t".into()))
+            .unwrap()
+    });
+    assert_eq!(
+        t.read_with(cx, |t, _| t.delegate().effective_value(1, 1)),
+        Some(Some("1".to_owned()))
+    );
+    assert_eq!(pending(cx, &t), 2);
 }

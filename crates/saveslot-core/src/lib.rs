@@ -15,6 +15,7 @@ pub mod describe;
 pub mod dialect;
 pub mod display;
 pub mod driver;
+pub mod duckdb;
 pub mod edit;
 pub mod engine;
 pub mod error;

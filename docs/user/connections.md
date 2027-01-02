@@ -1,11 +1,11 @@
 # Connections
 
 SaveSlot connects to **PostgreSQL** and **CockroachDB** (stub: expanded before the beta release), to **MySQL** and **MariaDB** (see [MySQL and MariaDB](#mysql-and-mariadb)), and opens
-**SQLite** files: see [SQLite files](sqlite.md). It also opens a folder of `.sql` files that describe a database: see [DDL folders](#ddl-folders).
+**SQLite** files: see [SQLite files](sqlite.md). And **DuckDB**: see [DuckDB files](#duckdb-files). It also opens a folder of `.sql` files that describe a database: see [DDL folders](#ddl-folders).
 
 ## Creating a connection
 
-1. **New connection** (Ctrl+N, or ⌘N on macOS) opens the form in a dialog. Pick what you connect to: **Server** (PostgreSQL or CockroachDB; which one is detected when you connect), **MySQL** (MySQL or MariaDB, detected the same way), **SQLite file** (see [SQLite files](sqlite.md)) or **DDL folder** (see [DDL folders](#ddl-folders)).
+1. **New connection** (Ctrl+N, or ⌘N on macOS) opens the form in a dialog. Pick what you connect to: **Server** (PostgreSQL or CockroachDB; which one is detected when you connect), **MySQL** (MySQL or MariaDB, detected the same way), **SQLite file** (see [SQLite files](sqlite.md)), **DuckDB file** (see [DuckDB files](#duckdb-files)) or **DDL folder** (see [DDL folders](#ddl-folders)).
 2. For a server, paste a `postgresql://` URL into the box under the *Server* / *SQLite file* switch and every field fills at once (a URL you type is applied when you press Enter);
    the password moves to the password field and is never kept in the URL or the config file. A URL with no password makes a connection that signs in without one: connecting does not ask. If the server does want a password, type it in the password field, or choose **Ask every time** under **Password from**. The URL then takes the box's place, coloured by part (user, password, host, port, database, TLS settings), with the password shown as dots; each field it filled has a dot in the same colour beside its label until you change that field, and the *Security* tab's dot takes the TLS colour when the URL set TLS. The **×** beside it gives you an empty box to paste another URL. A URL for this machine (`localhost`, `*.localhost`, `127.0.0.1` or `::1`) sets the environment to *Dev* if you have not picked one; change it under *Organise* if that is wrong. Or fill in the fields yourself:
    the **Connection** tab has the host and port, database and user, where the password comes from, and how the connection is organised (folder, environment, read-only).
@@ -24,7 +24,7 @@ Esc, **Cancel**, the close button or a click outside closes the dialog. If you c
 
 Double-click a row (or press Enter, or **Connect** in the panel beside the list) to connect. The panel also shows the connection's settings, the server it reached last time and when; see [Interface](interface.md#connections). Right-click for Edit, Duplicate, Copy connection string and Delete. **Duplicate** opens *New connection* prefilled from the selected one (named “… (copy)”, with its saved password) so you can make a variant, for example another database or user on the same server.
 
-A connection list never holds two entries for the same target: the same user on the same host, port, database and route, or the same SQLite file. Saving one (new, copied or edited) that matches another is refused with a message naming the existing connection; change the address or user, or edit the existing one instead. Name, folder, environment and session settings do not make a connection different. *Copy connection string* (also a button in the panel) copies a `postgresql://` URL with `<password>` where the password goes; the saved password is never copied. It is not offered for SQLite files. While SaveSlot connects, a bar above the list shows *Connecting to…* with signal bars filling beside the slots; **Cancel** or Esc stops the attempt.
+A connection list never holds two entries for the same target: the same user on the same host, port, database and route, or the same database file. Two databases in memory are not the same one. Saving one (new, copied or edited) that matches another is refused with a message naming the existing connection; change the address or user, or edit the existing one instead. Name, folder, environment and session settings do not make a connection different. *Copy connection string* (also a button in the panel) copies a `postgresql://` URL with `<password>` where the password goes; the saved password is never copied. It is not offered for database files. While SaveSlot connects, a bar above the list shows *Connecting to…* with signal bars filling beside the slots; **Cancel** or Esc stops the attempt.
 
 ## Importing connections from another tool
 
@@ -73,6 +73,21 @@ SaveSlot uses rustls, which is stricter than libpq: certificates that only have 
 A read-only profile sets `default_transaction_read_only = on` for the session; if the server refuses, the connection fails.
 This stops accidental writes, **but it is not a security boundary**: a user can still run `SET default_transaction_read_only = off`
 or `BEGIN READ WRITE`. Use a database role without write privileges when that matters.
+
+## DuckDB files
+
+Pick **DuckDB file**, then the file under **Database file** (**Browse…** or **New file…**), and how to open it:
+
+- **Read and write**: the file must exist.
+- **Read only**: nothing can be changed.
+- **Create the file if missing**: makes a new, empty database if there is no file yet.
+- **In memory**: no file. **The data is gone when you disconnect.**
+
+A DuckDB file can be written by one program at a time. If another program has it open, SaveSlot says so and names that program; close it there and connect again. While SaveSlot has a file open, it refuses statements that read the file itself (such as `read_csv` on it), because that would let another program write to it.
+
+You can edit the rows of a table that has a primary key, or a unique column that cannot be NULL. SaveSlot never downloads DuckDB extensions, so statements that need one that is not built in fail.
+
+DuckDB support is new: designing tables, comparing schemas and explaining queries are not there yet.
 
 ## DDL folders
 

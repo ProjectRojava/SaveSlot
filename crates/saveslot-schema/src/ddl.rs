@@ -228,6 +228,10 @@ pub(crate) fn written(
     let statements = match left.engine {
         EngineKind::Sqlite => sqlite::script(changes, left, right, options),
         EngineKind::MySql | EngineKind::MariaDb => mysql::script(changes, left, right, options),
+        EngineKind::DuckDb => Err(DdlError::Unsupported {
+            object: left.model.name.clone(),
+            reason: "writing its structure as SQL is not available for DuckDB yet".into(),
+        }),
         _ => server::script(changes, left, right, options),
     }?;
     Ok(Written { statements, target })

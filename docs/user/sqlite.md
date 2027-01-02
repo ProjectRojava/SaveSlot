@@ -34,6 +34,7 @@ Editing works as for the other engines (see [Editing data](editing-data.md)): bu
 
 - Rows are identified by the primary key. A table without one is edited through its hidden `rowid` (not possible for `WITHOUT ROWID` tables, which always have a key, or when real columns named `rowid`, `_rowid_` and `oid` hide it).
 - Values are sent as text and converted by the column's type affinity, so `12` typed into an `INTEGER` column is stored as an integer, and `abc` stays text rather than silently becoming `0`.
+- SQLite has no true/false type. In a column declared `BOOLEAN`, true is stored as `1` and false as `0`.
 - If a row changed since you loaded it, nothing is applied and the row is marked as a conflict. There are no automatic retries.
 
 ## Cancel, timeouts and locks

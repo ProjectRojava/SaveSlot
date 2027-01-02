@@ -743,12 +743,13 @@ Ordered by expected value:
 
 ### 14.1 v0.11 "Reach" (sketch)
 
-A sketch, with draft phase files: [Phase 19: DuckDB](phases/v0.11/phase-19-duckdb.md), [Phase 20: language server](phases/v0.11/phase-20-language-server.md) and [Phase 21: carry-over, field fixes and release](phases/v0.11/phase-21-carry-over-and-release.md). What slips out of v0.10 decides the first part of v0.11, so the phases are revised at v0.10 feature freeze. The theme is reach: one more engine and one more editor host, both additive, so neither touches the formats and names frozen by the stability promises (§11.4).
+A sketch, with draft phase files: [Phase 19: DuckDB](phases/v0.11/phase-19-duckdb.md), [Phase 20: language server](phases/v0.11/phase-20-language-server.md) and [Phase 21: carry-over, field fixes and release](phases/v0.11/phase-21-carry-over-and-release.md), with [Phase 21a: signed builds](phases/v0.11/phase-21a-signed-builds.md). What slips out of v0.10 decides the first part of v0.11, so the phases are revised at v0.10 feature freeze. The theme is reach: one more engine and one more editor host, both additive, so neither touches the formats and names frozen by the stability promises (§11.4).
 
 | Part | Scope | Notes |
 |---|---|---|
 | **Faster CSV imports** | 10 million rows take 2.5 times as long as with `psql \copy` in v0.10 ([phase 21.5](phases/v0.11/phase-21-carry-over-and-release.md#215-faster-csv-imports-priority)) | Priority: the first work after v0.10 |
 | **Carry-over** | What moved out of v0.10 at the freeze: signing, automatic updates, package managers, a documentation site ([phase 21.1](phases/v0.11/phase-21-carry-over-and-release.md#211-carry-over-from-v010)) | Comes next; sizes the rest |
+| **Load more rows** | A console result cut off at the row limit loads more in place ([phase 21.6](phases/v0.11/phase-21-carry-over-and-release.md#216-load-more-rows-of-a-query-result)) | The statement runs again with a higher limit; no driver changes |
 | **DuckDB at Tier 2** | Driver, dialect, object model, conformance suite, grid, language engine; query Parquet, CSV and JSON files in place | Embedded like SQLite: an engine on its own OS thread behind `SessionHandle` (ADR-018). Its types (`LIST`, `STRUCT`, `MAP`, `UNION`, `HUGEINT`) test `type_map` and the typed value layer |
 | **`saveslot-lsp`** | Completion, resolution, diagnostics and formatting for other editors (Zed, VS Code, Neovim), from the cached object model in `saveslot.db` | Read-only and offline: no live connection, no passwords. Needs a dependency rule for the new crate and a read-only store API |
 | **Field fixes** | Bugs, managed-cloud quirks and large-catalog performance reported after v0.10 | Held capacity (about a third): with no telemetry, user reports are the only signal |

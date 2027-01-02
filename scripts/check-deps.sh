@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 fail=0
 
-for toml in crates/saveslot-core/Cargo.toml crates/saveslot-pg/Cargo.toml crates/saveslot-sqlite/Cargo.toml crates/saveslot-mysql/Cargo.toml crates/saveslot-model/Cargo.toml crates/saveslot-store/Cargo.toml crates/saveslot-net/Cargo.toml crates/saveslot-conformance/Cargo.toml crates/saveslot-sql/Cargo.toml crates/saveslot-lang/Cargo.toml crates/saveslot-transfer/Cargo.toml crates/saveslot-schema/Cargo.toml crates/saveslot-diagram/Cargo.toml; do
+for toml in crates/saveslot-core/Cargo.toml crates/saveslot-pg/Cargo.toml crates/saveslot-sqlite/Cargo.toml crates/saveslot-duckdb/Cargo.toml crates/saveslot-mysql/Cargo.toml crates/saveslot-model/Cargo.toml crates/saveslot-store/Cargo.toml crates/saveslot-net/Cargo.toml crates/saveslot-conformance/Cargo.toml crates/saveslot-sql/Cargo.toml crates/saveslot-lang/Cargo.toml crates/saveslot-transfer/Cargo.toml crates/saveslot-schema/Cargo.toml crates/saveslot-diagram/Cargo.toml; do
   [ -f "$toml" ] || continue
   if grep -Eiq '^\s*(gpui|gpui-kit|gpui-component|gpui-pre|gpui_)' "$toml"; then
     echo "ERROR: $toml depends on GPUI (only saveslot-app may)"; fail=1
@@ -27,6 +27,11 @@ if [ -f crates/saveslot-transfer/Cargo.toml ] && grep -Eq '^\s*tokio(-postgres)?
   echo "ERROR: saveslot-transfer must not depend on tokio runtime crates directly (ADR-049)"; fail=1
 fi
 
+# The DuckDB engine is synchronous and runs on the session's own thread (ADR-109 §2).
+if [ -f crates/saveslot-duckdb/Cargo.toml ] && grep -Eq '^\s*tokio(-postgres)?\s*(=|\.)' crates/saveslot-duckdb/Cargo.toml; then
+  echo "ERROR: saveslot-duckdb must not depend on tokio (ADR-109)"; fail=1
+fi
+
 # One crypto backend for rustls (`ring`, ADR-005). With a second one built in, rustls cannot choose
 # between them, and a library that leaves the choice to it panics on its first TLS connection.
 if grep -q '^name = "aws-lc-rs"' Cargo.lock; then
@@ -41,7 +46,7 @@ if grep -rEn 'EngineKind::|ServerFlavor::' crates/saveslot-app/src | grep -Ev "^
 fi
 
 # Dependency tree check (authoritative): no gpui crate reachable from the non-UI crates.
-for c in saveslot-core saveslot-model saveslot-pg saveslot-sqlite saveslot-mysql saveslot-store saveslot-sql saveslot-lang saveslot-transfer saveslot-schema saveslot-diagram; do
+for c in saveslot-core saveslot-model saveslot-pg saveslot-sqlite saveslot-duckdb saveslot-mysql saveslot-store saveslot-sql saveslot-lang saveslot-transfer saveslot-schema saveslot-diagram; do
   [ -d "crates/$c" ] || continue
   if cargo tree -p "$c" --prefix none -e normal 2>/dev/null | grep -Eiq '^(gpui|gpui-)'; then
     echo "ERROR: $c transitively depends on GPUI"; fail=1

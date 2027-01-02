@@ -24,7 +24,7 @@ You can also skip a number of rows at the top (a title or notes before the heade
 **3. Columns.**
 
 - *Existing table:* each column of the table is matched to the file column with the same name, ignoring case, spaces and punctuation (`Order Date` matches `order_date`). Change the match with the buttons on its row, or choose **not loaded** so the column gets its default.
-- *New table:* each file column becomes a column. Its name is cleaned up (`Order Date` becomes `order_date`) and its type is guessed from the first 100 rows: `integer`/`bigint`, `numeric`, `double precision`, `boolean`, `date`, `timestamp`, `timestamptz`, `uuid`, `jsonb` or `text` (SQLite: its own type names). Values with a leading zero, such as `007` or postcodes, stay text. Change names and types freely, untick a column to leave it out, and edit the `CREATE TABLE` statement itself if you need constraints or defaults; once you edit it, it is used as written.
+- *New table:* each file column becomes a column. Its name is cleaned up (`Order Date` becomes `order_date`) and its type is guessed from the first 100 rows: `integer`/`bigint`, `numeric`, `double precision`, `boolean`, `date`, `timestamp`, `timestamptz`, `uuid`, `jsonb` or `text` (SQLite: its own type names; DuckDB: `DECIMAL(38,10)` for `numeric` and `JSON` for `jsonb`). Values with a leading zero, such as `007` or postcodes, stay text. Change names and types freely, untick a column to leave it out, and edit the `CREATE TABLE` statement itself if you need constraints or defaults; once you edit it, it is used as written.
 
 Each column can be transformed before loading:
 
@@ -43,6 +43,7 @@ The first 100 rows are shown as they will be loaded. A value that will not fit i
   - *Stop and load nothing* (default): the first rejected row stops the import and everything is rolled back. The message names the file line.
   - *Skip them, stop after N:* rejected rows are skipped and listed in the summary; after N of them the import stops and is rolled back.
   - *Skip them and write them to a file:* rejected rows are written, as read, to a CSV file so you can fix and import them again; the reasons are in the summary.
+  - DuckDB cannot skip a row: choose *Stop and load nothing*. The other two choices end the import with that reason.
 - **Commit every N rows:** by default the whole file loads in one transaction, so a failure or a cancel leaves the table as it was. With a number, SaveSlot commits after every N rows: a failure or cancel then keeps what was committed.
 - **Delete every row of the table first:** runs in the same transaction as the load, so if the import fails the old rows are still there. You must tick a second box to confirm.
 - **Turn the table's triggers off during the load** (PostgreSQL only): faster, but triggers (audit logs, derived columns) do not run for the imported rows. It needs the table's owner and only works with one transaction.
@@ -66,6 +67,7 @@ Each database uses its fastest way to load:
 - **PostgreSQL:** `COPY … FROM STDIN`, hundreds of thousands of rows per second.
 - **CockroachDB:** `INSERT` statements of up to 1,000 rows each (CockroachDB does not accept `COPY` from SaveSlot's driver), typically over 100,000 rows per second on one node.
 - **SQLite:** one prepared `INSERT` reused for every row, inside a transaction.
+- **DuckDB:** rows are appended to a temporary table and DuckDB converts them as it inserts them.
 - **MySQL and MariaDB:** `LOAD DATA LOCAL INFILE` when the server has `local_infile` on, otherwise `INSERT` statements of many rows. The dialog says which one will be used.
 
 Rows travel in batches of 5,000. If the server rejects a batch, SaveSlot loads that batch again row by row under a savepoint, so it can tell which rows are bad and load the others. Many bad rows make the load slower; the *stop after N* limit keeps it in check.
@@ -79,6 +81,12 @@ On MySQL and MariaDB a value the server would cut short or change counts as a ba
 To turn on the faster load, set `local_infile=1` on the server. SaveSlot only ever sends the rows it is loading.
 
 SQLite stores most values as given: a word in an `INTEGER` column is kept as text, not rejected. SaveSlot does convert for two kinds of column: in a `BOOLEAN` column `true`/`t` and `false`/`f` are stored as 1 and 0, and in a `BLOB` column a `\x…` hex value (as SaveSlot exports blobs) is stored as bytes.
+
+### DuckDB
+
+DuckDB has no savepoints, so a row it refuses ends the load, and everything since the last commit is undone. For a value that does not fit its column the message names the row and the column; for a duplicate key or another constraint it gives DuckDB's reason, which names the key.
+
+A new number column is `DECIMAL(38,10)`, because DuckDB reads a bare `numeric` as three decimals. Its type is guessed from the first 100 rows, so a later value with more than ten decimals is refused rather than rounded: give the column another type, such as `DOUBLE` or `VARCHAR`. A table that was already there rounds as DuckDB always does.
 
 ## Round trips
 

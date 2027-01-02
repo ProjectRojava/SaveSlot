@@ -33,7 +33,7 @@ pub fn load_path(caps: Capabilities, columns: usize) -> LoadPath {
         LoadPath::Copy
     } else if caps.contains(Capabilities::LOCAL_INFILE) {
         LoadPath::LocalInfile
-    } else if caps.contains(Capabilities::LOCAL_FILE) {
+    } else if caps.contains(Capabilities::ROW_ERRORS_KEEP_TRANSACTION) {
         LoadPath::PreparedInsert
     } else {
         LoadPath::MultiRowInsert {
@@ -501,11 +501,22 @@ impl Inferred {
         use Inferred::*;
         if engine == EngineKind::Sqlite {
             return match self {
-                Bool | Integer | BigInt => "INTEGER",
+                // SQLite stores it as an integer; the declared name is what makes the insert
+                // turn `true` into 1, and the grid offer true and false.
+                Bool => "BOOLEAN",
+                Integer | BigInt => "INTEGER",
                 Numeric => "NUMERIC",
                 Float => "REAL",
                 _ => "TEXT",
             };
+        }
+        if engine == EngineKind::DuckDb {
+            // A bare `numeric` is DECIMAL(18,3) there, and there is no `jsonb`.
+            match self {
+                Numeric => return crate::duckdb::NEW_NUMBER_TYPE,
+                Json => return "JSON",
+                _ => {}
+            }
         }
         match self {
             Bool => "boolean",
@@ -714,6 +725,11 @@ mod tests {
         let lite = EngineKind::Sqlite.capabilities();
         assert_eq!(load_path(pg, 3), LoadPath::Copy);
         assert_eq!(load_path(lite, 3), LoadPath::PreparedInsert);
+        // A refused row aborts DuckDB's transaction, so rows cannot be tried one by one.
+        assert_ne!(
+            load_path(EngineKind::DuckDb.capabilities(), 3),
+            LoadPath::PreparedInsert
+        );
         assert_eq!(
             load_path(crdb, 3),
             LoadPath::MultiRowInsert {
@@ -900,7 +916,12 @@ mod tests {
         assert_eq!(i(&[Some(" 1")]), Inferred::Text, "padded values stay text");
         assert_eq!(i(&[None]), Inferred::Unknown);
         assert_eq!(Inferred::Unknown.type_name(EngineKind::Postgres), "text");
-        assert_eq!(Inferred::Bool.type_name(EngineKind::Sqlite), "INTEGER");
+        // Declared BOOLEAN, so the insert stores 1 and 0 rather than the text of the file.
+        assert_eq!(Inferred::Bool.type_name(EngineKind::Sqlite), "BOOLEAN");
+        // DuckDB reads a bare `numeric` as three decimals, and has no `jsonb`.
+        let duck = |i: Inferred| i.type_name(EngineKind::DuckDb);
+        assert_eq!(duck(Inferred::Numeric), "DECIMAL(38,10)");
+        assert_eq!(duck(Inferred::Json), "JSON");
     }
 
     #[test]

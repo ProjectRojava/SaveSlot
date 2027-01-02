@@ -88,10 +88,9 @@ impl WorkspaceState {
             .filter_map(|mut p| {
                 let source = p.id;
                 p.id = secret_key(workspace, &p);
-                if let Some(file) = &mut p.sqlite
-                    && file.path.is_relative()
-                {
-                    file.path = self.open.root.join(&file.path);
+                if let Some(path) = p.file_path().filter(|path| path.is_relative()) {
+                    let path = self.open.root.join(path);
+                    p.set_file_path(path);
                 }
                 if let Some(ddl) = &mut p.ddl {
                     if ddl.path == Path::new(".") {
@@ -160,10 +159,11 @@ impl WorkspaceState {
             ));
         }
         let mut file = profile.clone();
-        if let Some(db) = &mut file.sqlite
-            && let Ok(inside) = db.path.strip_prefix(&self.open.root)
+        if let Some(Ok(inside)) = profile
+            .file_path()
+            .map(|path| path.strip_prefix(&self.open.root))
         {
-            db.path = inside.to_path_buf();
+            file.set_file_path(inside.to_path_buf());
         }
         if let Some(ddl) = &mut file.ddl {
             // Refused here: once written, the data source would be left out when read back.

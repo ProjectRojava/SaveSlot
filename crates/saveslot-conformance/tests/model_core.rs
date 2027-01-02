@@ -47,6 +47,17 @@ const SQLITE: &[&str] = &[
     "CREATE TABLE strict_table (k TEXT PRIMARY KEY, v ANY) STRICT, WITHOUT ROWID",
 ];
 
+const DUCKDB: &[&str] = &[
+    "CREATE SEQUENCE s1 START 5 INCREMENT 2 MINVALUE 1 MAXVALUE 1000 CYCLE",
+    "CREATE TYPE mood AS ENUM ('sad', 'ok')",
+    "CREATE TABLE parent (a INTEGER, b INTEGER, PRIMARY KEY (a, b))",
+    "CREATE TABLE t (id BIGINT PRIMARY KEY DEFAULT nextval('phase14_core.s1'), a INTEGER DEFAULT 1, b INTEGER NOT NULL, name VARCHAR, m mood, g INTEGER GENERATED ALWAYS AS (a * 2), c INTEGER CHECK (c > 0), FOREIGN KEY (a, b) REFERENCES parent (a, b), UNIQUE (b))",
+    "CREATE UNIQUE INDEX i1 ON t (lower(name), a)",
+    "CREATE VIEW v_plain AS SELECT id, a FROM t WHERE a > 0",
+    "CREATE MACRO double_it(x) AS x * 2",
+    "CREATE TABLE no_key (x INTEGER)",
+];
+
 fn run(t: &Target, s: &SessionHandle, sql: &str) {
     ok(t, &exec(s, sql), sql);
 }
@@ -75,6 +86,7 @@ fn every_core_feature_is_modeled_as_the_snapshot_says() {
             EngineKind::Postgres => (SCHEMA, POSTGRES),
             EngineKind::Cockroach => (SCHEMA, COCKROACH),
             EngineKind::Sqlite => (t.schema(), SQLITE),
+            EngineKind::DuckDb => (SCHEMA, DUCKDB),
             other => panic!("no fixture for {other:?}"),
         };
         if t.engine != EngineKind::Sqlite {

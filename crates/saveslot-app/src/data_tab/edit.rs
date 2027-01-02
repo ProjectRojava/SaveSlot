@@ -12,7 +12,8 @@ use gpui_kit::component::{Sizable as _, v_flex};
 use gpui_kit::{AppContext as _, Context, ParentElement as _, Styled as _, Window, px};
 use saveslot_core::value_edit::{EditorKind, editor_kind};
 use saveslot_core::{
-    ApplyError, ApplyOptions, ApplyOutcome, CellInput, EditPlan, PlanOptions, TypeClass, plan,
+    ApplyError, ApplyOptions, ApplyOutcome, CellInput, EditPlan, PlanOptions, TypeClass,
+    dialect_for, plan,
 };
 use saveslot_store::HistoryEntry;
 
@@ -22,7 +23,7 @@ use crate::i18n::t;
 use crate::notify::{Notice, Severity, notify};
 use crate::review::{ReviewDialog, ReviewEvent};
 use crate::state::AppState;
-use crate::value_editor::{SaveFn, ValueEditor};
+use crate::value_editor::{SaveFn, ValueCheck, ValueEditor};
 
 /// Run after the user has dealt with pending changes.
 pub type Proceed = Rc<dyn Fn(&mut DataTab, &mut Window, &mut Context<DataTab>)>;
@@ -85,6 +86,11 @@ impl DataTab {
         let (Some(table), Some((row, col))) = (self.table().cloned(), self.cursor_cell(cx)) else {
             return;
         };
+        // Enter goes to the text field of an open editor and then on to the grid, which would open
+        // the editor again with the stored value and lose what was typed. F2 would do the same.
+        if table.read(cx).delegate().editing_cell().is_some() {
+            return;
+        }
         if table.read(cx).delegate().is_virtual_col(col) {
             return self.inspect(window, cx);
         }
@@ -123,6 +129,7 @@ impl DataTab {
                     | EditorKind::Enum(_)
                     | EditorKind::Set(_)
                     | EditorKind::Bit { .. }
+                    | EditorKind::Nested
             );
         if in_dialog {
             self.open_full_editor(row, col, kind, value, window, cx);
@@ -146,6 +153,7 @@ impl DataTab {
             )
         });
         editor_kind(
+            d.engine(),
             d.column_class(col),
             d.column_category(col),
             &ty,
@@ -168,21 +176,28 @@ impl DataTab {
         let Some(table) = self.table().cloned() else {
             return;
         };
-        let (name, ty) = {
+        let (name, ty, check) = {
             let d = table.read(cx).delegate();
-            (
-                d.column_name(col).unwrap_or("").to_owned(),
-                d.column_meta(col)
-                    .map(|m| m.type_name.clone())
-                    .unwrap_or_default(),
-            )
+            let ty = d
+                .column_meta(col)
+                .map(|m| m.type_name.clone())
+                .unwrap_or_default();
+            let check = dialect_for(d.engine())
+                .cast_check_sql(&ty)
+                .map(|sql| ValueCheck {
+                    session: d.session(),
+                    sql,
+                });
+            (d.column_name(col).unwrap_or("").to_owned(), ty, check)
         };
         let me = cx.entity();
         let on_save: SaveFn = Rc::new(move |input, w, cx| {
             me.update(cx, |t, cx| t.save_cell_value(row, col, input, w, cx));
         });
         let title = t!("value-edit-title", column = name.clone());
-        let editor = cx.new(|cx| ValueEditor::new(name, ty, kind, value, on_save, window, cx));
+        let editor = cx.new(|cx| {
+            ValueEditor::new(name, ty, kind, value, on_save, window, cx).checked_by(check)
+        });
         #[cfg(test)]
         {
             self.value_editor = Some(editor.clone());
@@ -190,6 +205,12 @@ impl DataTab {
         window.open_dialog(cx, move |d, _, _| {
             d.title(title.clone()).width(px(760.)).child(editor.clone())
         });
+    }
+
+    /// Let go of the editor a test is holding, so that closing the dialog releases it.
+    #[cfg(test)]
+    pub fn forget_value_editor_for_test(&mut self) {
+        self.value_editor = None;
     }
 
     #[cfg(test)]
@@ -247,6 +268,10 @@ impl DataTab {
         else {
             return;
         };
+        // Only the value editor checks a nested value, so typing and Tab carry on there.
+        if self.editor_kind_at(col, None, cx) == EditorKind::Nested {
+            return self.open_cell_editor(window, cx);
+        }
         self.edit_sub = Some(cx.subscribe_in(
             &input,
             window,

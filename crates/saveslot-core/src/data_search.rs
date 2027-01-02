@@ -149,11 +149,16 @@ pub fn search_query(
     let d = dialect_for(engine);
     let lite = engine == EngineKind::Sqlite;
     let my = matches!(engine, EngineKind::MySql | EngineKind::MariaDb);
+    let duck = engine == EngineKind::DuckDb;
     let mut conds = Vec::with_capacity(cols.len());
     for c in &cols {
         let q = d.quote_ident(&c.name)?;
         if my {
             conds.push(mysql_condition(&d.text_expr(&q), spec));
+            continue;
+        }
+        if duck {
+            conds.push(duckdb_condition(&d.text_expr(&q), spec));
             continue;
         }
         let e = if lite {
@@ -204,6 +209,18 @@ fn mysql_condition(e: &str, spec: &SearchSpec) -> String {
         // `(?i)` is understood by MariaDB (PCRE) and MySQL (ICU); lowering the pattern would break `\\S`.
         (SearchMode::Regex, false) => format!("{e} REGEXP CONCAT('(?i)', $1)"),
         (SearchMode::Regex, true) => format!("{} REGEXP {}", bytes(e), bytes("$1")),
+    }
+}
+
+/// One column's condition on DuckDB, where `LIKE` has no escape character of its own.
+fn duckdb_condition(e: &str, spec: &SearchSpec) -> String {
+    match (spec.mode, spec.case_sensitive) {
+        (SearchMode::Contains, false) => format!("{e} ILIKE $1::VARCHAR ESCAPE '\\'"),
+        (SearchMode::Contains, true) => format!("{e} LIKE $1::VARCHAR ESCAPE '\\'"),
+        (SearchMode::Exact, false) => format!("lower({e}) = lower($1::VARCHAR)"),
+        (SearchMode::Exact, true) => format!("{e} = $1::VARCHAR"),
+        (SearchMode::Regex, false) => format!("regexp_matches({e}, $1::VARCHAR, 'i')"),
+        (SearchMode::Regex, true) => format!("regexp_matches({e}, $1::VARCHAR)"),
     }
 }
 
@@ -371,6 +388,33 @@ mod tests {
             .unwrap()
             .unwrap()
             .sql
+    }
+
+    #[test]
+    fn duckdb_names_its_escape_character_and_its_own_regex_function() {
+        let one = |mode, cs| {
+            let cols = [col("email", "VARCHAR", 0)];
+            let q = search_query(EngineKind::DuckDb, "main", "users", &cols, &spec(mode, cs));
+            let sql = q.unwrap().unwrap().sql;
+            sql.split_once(" WHERE ")
+                .unwrap()
+                .1
+                .replace(" LIMIT 51", "")
+        };
+        let e = "\"email\"::VARCHAR";
+        assert_eq!(
+            one(SearchMode::Contains, false),
+            format!("{e} ILIKE $1::VARCHAR ESCAPE '\\'")
+        );
+        assert_eq!(
+            one(SearchMode::Contains, true),
+            format!("{e} LIKE $1::VARCHAR ESCAPE '\\'")
+        );
+        assert_eq!(one(SearchMode::Exact, true), format!("{e} = $1::VARCHAR"));
+        assert_eq!(
+            one(SearchMode::Regex, false),
+            format!("regexp_matches({e}, $1::VARCHAR, 'i')")
+        );
     }
 
     /// Snapshot of every dialect and mode.

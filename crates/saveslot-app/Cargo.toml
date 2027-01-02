@@ -10,6 +10,10 @@ license.workspace = true
 name = "saveslot"
 path = "src/main.rs"
 
+[features]
+default = ["duckdb"]
+duckdb = ["saveslot-pg/duckdb"]
+
 [dependencies]
 saveslot-core.workspace = true
 saveslot-diagram.workspace = true
@@ -59,7 +63,7 @@ license-file = ["../../LICENSE", "0"]
 extended-description = "A native client for PostgreSQL, CockroachDB, MySQL, MariaDB and SQLite."
 section = "database"
 priority = "optional"
-depends = "libc6, libvulkan1, libxkbcommon0, libxkbcommon-x11-0, libfontconfig1, libfreetype6, libwayland-client0, libx11-xcb1, libxcb1"
+depends = "libc6, libvulkan1, libxkbcommon0, libxkbcommon-x11-0, libfontconfig1, libfreetype6, libwayland-client0, libx11-xcb1, libxcb1, libstdc++6, libgcc-s1"
 assets = [
   ["../../target/release/saveslot", "usr/bin/saveslot", "755"],
   ["../../packaging/linux/saveslot.desktop", "usr/share/applications/saveslot.desktop", "644"],

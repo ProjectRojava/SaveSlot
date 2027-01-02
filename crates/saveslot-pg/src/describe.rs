@@ -73,9 +73,9 @@ impl SessionHandle {
         schema: &str,
         table: &str,
     ) -> Result<TableDescription, CoreError> {
-        if self.is_sqlite() {
+        if self.is_embedded() {
             let (schema, table) = (schema.to_owned(), table.to_owned());
-            return self.on_sqlite(move |e| e.describe(&schema, &table)).await;
+            return self.on_embedded(move |e| e.describe(&schema, &table)).await;
         }
         if self.is_mysql_family() {
             let (database, schema_name, table_name) =
@@ -324,9 +324,9 @@ impl SessionHandle {
             return Ok(TableDdl::Model(Box::new(schema.clone())));
         }
         match self.info().engine {
-            EngineKind::Sqlite => {
+            EngineKind::Sqlite | EngineKind::DuckDb => {
                 let (schema, table) = (d.object.schema.clone(), d.object.name.clone());
-                let text = self.on_sqlite(move |e| e.ddl(&schema, &table)).await?;
+                let text = self.on_embedded(move |e| e.ddl(&schema, &table)).await?;
                 Ok(TableDdl::Text(text))
             }
             EngineKind::Cockroach => {

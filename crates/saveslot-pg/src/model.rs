@@ -88,9 +88,11 @@ impl SessionHandle {
     /// A DDL folder has none and refuses, so the pipeline takes its structure anew every time: it
     /// is in memory already.
     pub async fn schema_fingerprint(&self, schema: &str) -> Result<String, CoreError> {
-        if self.is_sqlite() {
+        if self.is_embedded() {
             let schema = schema.to_owned();
-            return self.on_sqlite(move |e| e.schema_fingerprint(&schema)).await;
+            return self
+                .on_embedded(move |e| e.schema_fingerprint(&schema))
+                .await;
         }
         if self.is_mysql_family() {
             let schema = schema.to_owned();
@@ -152,7 +154,7 @@ impl SessionHandle {
         table: Option<&str>,
         now: u64,
     ) -> Result<SchemaModel, CoreError> {
-        if self.is_sqlite() || self.is_ddl_folder() {
+        if self.is_embedded() || self.is_ddl_folder() {
             return self.introspect_schema(schema, Level::Sources, now).await;
         }
         let Some(table) = table else {
@@ -234,10 +236,10 @@ impl SessionHandle {
         if let Some(structure) = self.structure() {
             return schema_named(&structure, schema).cloned();
         }
-        if self.is_sqlite() {
+        if self.is_embedded() {
             let schema = schema.to_owned();
             return self
-                .on_sqlite(move |e| e.introspect_schema(&schema, level, now))
+                .on_embedded(move |e| e.introspect_schema(&schema, level, now))
                 .await;
         }
         if self.is_mysql_family() {
@@ -418,7 +420,7 @@ impl SessionHandle {
         if let Some(structure) = self.structure() {
             return Ok(structure.shared.clone());
         }
-        if self.is_sqlite() {
+        if self.is_embedded() {
             return Ok(Vec::new());
         }
         if self.is_mysql_family() {
@@ -494,10 +496,10 @@ impl SessionHandle {
         schema: &str,
         name: &str,
     ) -> Result<RelationStats, CoreError> {
-        if self.is_sqlite() {
+        if self.is_embedded() {
             let (schema, name) = (schema.to_owned(), name.to_owned());
             return self
-                .on_sqlite(move |e| e.relation_stats(&schema, &name))
+                .on_embedded(move |e| e.relation_stats(&schema, &name))
                 .await;
         }
         if self.is_mysql_family() {
@@ -606,10 +608,10 @@ impl SessionHandle {
                 .find(|o| &o.meta.id == id)
                 .and_then(|o| o.source().map(str::to_owned)));
         }
-        if self.is_sqlite() {
+        if self.is_embedded() {
             let (schema, id) = (schema.to_owned(), id.clone());
             return self
-                .on_sqlite(move |e| {
+                .on_embedded(move |e| {
                     Ok(e.introspect_schema(&schema, Level::Sources, 0)?
                         .objects
                         .iter()

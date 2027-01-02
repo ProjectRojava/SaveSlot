@@ -158,9 +158,9 @@ impl MainWindow {
                 of_source(networked.then(|| profile.user.clone()), t!("tools-user"))
             }
             Placeholder::Db => {
-                let database = match (&profile.ddl, &profile.sqlite) {
+                let database = match (&profile.ddl, profile.file_path()) {
                     (Some(_), _) => None,
-                    (None, Some(sqlite)) if !networked => Some(text_of(&sqlite.path)?),
+                    (None, Some(path)) if !networked => Some(text_of(path)?),
                     _ => Some(self.database_in_front(cx)),
                 };
                 of_source(database, t!("tools-database"))

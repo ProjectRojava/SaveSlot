@@ -81,6 +81,12 @@ impl TypeCategory {
                 .as_deref()
                 .map_or(TypeCategory::Scalar(Scalar::Other), mysql_category);
         }
+        if dialect.engine() == EngineKind::DuckDb {
+            return column
+                .type_name
+                .as_deref()
+                .map_or(TypeCategory::Scalar(Scalar::Other), duckdb_category);
+        }
         of_oid(column.type_oid)
             .or_else(|| column.type_name.as_deref().and_then(of_name))
             .unwrap_or(TypeCategory::Scalar(Scalar::Other))
@@ -132,6 +138,35 @@ fn sqlite_category(declared: &str) -> TypeCategory {
         Affinity::Blob if declared.trim().is_empty() => Scalar::Other,
         Affinity::Blob => Scalar::Bytes,
         Affinity::Numeric => Scalar::Numeric,
+    })
+}
+
+/// DuckDB writes a column's type in one way (`DECIMAL(38,10)`, `TIMESTAMP WITH TIME ZONE`), so
+/// the whole name decides. Nested types stay text: DuckDB's lists are not PostgreSQL's arrays.
+/// So do the nanosecond types, which hold more digits than the parsers keep.
+fn duckdb_category(type_name: &str) -> TypeCategory {
+    let decimal = type_name.starts_with("DECIMAL(") && type_name.ends_with(')');
+    TypeCategory::Scalar(match type_name {
+        "BOOLEAN" => Scalar::Bool,
+        "TINYINT" | "SMALLINT" | "INTEGER" | "BIGINT" | "UTINYINT" | "USMALLINT" | "UINTEGER" => {
+            Scalar::Int
+        }
+        // Wider than an `i64`: read as exact decimals, or kept as text beyond those.
+        "UBIGINT" | "HUGEINT" | "UHUGEINT" | "BIGNUM" => Scalar::Numeric,
+        _ if decimal => Scalar::Numeric,
+        "FLOAT" => Scalar::Float32,
+        "DOUBLE" => Scalar::Float64,
+        "VARCHAR" => Scalar::Text,
+        "BLOB" => Scalar::Bytes,
+        "UUID" => Scalar::Uuid,
+        "JSON" => Scalar::Json,
+        "INTERVAL" => Scalar::Interval,
+        "DATE" => Scalar::Date,
+        "TIME" => Scalar::Time,
+        "TIME WITH TIME ZONE" => Scalar::TimeTz,
+        "TIMESTAMP" | "TIMESTAMP_S" | "TIMESTAMP_MS" => Scalar::Timestamp,
+        "TIMESTAMP WITH TIME ZONE" => Scalar::TimestampTz,
+        _ => Scalar::Other,
     })
 }
 
@@ -264,5 +299,61 @@ mod tests {
             TypeCategory::Scalar(Scalar::Numeric)
         );
         assert_eq!(of(None), TypeCategory::Scalar(Scalar::Other));
+    }
+
+    #[test]
+    fn duckdb_columns_are_categorised_by_their_whole_type_name() {
+        use Scalar::*;
+        let d = dialect_for(EngineKind::DuckDb);
+        let of = |name: &str| TypeCategory::of_column(d, &col(0, Some(name)));
+        for (name, scalar) in [
+            ("BOOLEAN", Bool),
+            ("TINYINT", Int),
+            ("SMALLINT", Int),
+            ("INTEGER", Int),
+            ("BIGINT", Int),
+            ("UTINYINT", Int),
+            ("USMALLINT", Int),
+            ("UINTEGER", Int),
+            ("UBIGINT", Numeric),
+            ("HUGEINT", Numeric),
+            ("UHUGEINT", Numeric),
+            ("BIGNUM", Numeric),
+            ("DECIMAL(38,10)", Numeric),
+            ("FLOAT", Float32),
+            ("DOUBLE", Float64),
+            ("VARCHAR", Text),
+            ("BLOB", Bytes),
+            ("UUID", Uuid),
+            ("JSON", Json),
+            ("INTERVAL", Interval),
+            ("DATE", Date),
+            ("TIME", Time),
+            ("TIME WITH TIME ZONE", TimeTz),
+            ("TIMESTAMP", Timestamp),
+            ("TIMESTAMP_S", Timestamp),
+            ("TIMESTAMP_MS", Timestamp),
+            ("TIMESTAMP WITH TIME ZONE", TimestampTz),
+        ] {
+            assert_eq!(of(name), TypeCategory::Scalar(scalar), "{name}");
+        }
+        // Nested types keep their text: DuckDB's lists are not PostgreSQL's arrays. The
+        // nanosecond types hold more digits than the parsers keep.
+        for name in [
+            "INTEGER[]",
+            "DECIMAL(4,1)[]",
+            "DECIMAL(4,1)[3]",
+            "VARCHAR[3]",
+            "STRUCT(a INTEGER)",
+            "MAP(VARCHAR, INTEGER)",
+            "UNION(a INTEGER, b VARCHAR)",
+            "ENUM('a')",
+            "BIT",
+            "TIMESTAMP_NS",
+            "TIME_NS",
+            "VARIANT",
+        ] {
+            assert_eq!(of(name), TypeCategory::Scalar(Other), "{name}");
+        }
     }
 }

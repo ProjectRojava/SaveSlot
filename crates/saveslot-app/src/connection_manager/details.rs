@@ -117,14 +117,11 @@ fn sections(p: &ConnectionProfile, last_used: Age) -> Vec<Section> {
                 ),
             ],
         });
-    } else if let Some(s) = p.sqlite.as_ref().filter(|_| !p.engine.is_networked()) {
+    } else if !p.is_networked() {
+        // A path, or "in memory".
         out.push(Section {
             title: t!("connections-section-file"),
-            fields: vec![Field::new(
-                t!("connections-field-file"),
-                s.path.display().to_string(),
-                true,
-            )],
+            fields: vec![Field::new(t!("connections-field-file"), p.summary(), true)],
         });
     } else {
         let sign_in = match p.auth {
@@ -468,7 +465,7 @@ impl ConnectionManager {
 
 #[cfg(test)]
 mod tests {
-    use saveslot_core::{ConnectionProfile, DdlSettings, SqliteSettings};
+    use saveslot_core::{ConnectionProfile, DdlSettings, DuckDbSettings, SqliteSettings};
 
     use super::{Age, age, panel_width, sections};
 
@@ -496,6 +493,12 @@ mod tests {
         );
         let file = ConnectionProfile::sqlite("local", SqliteSettings::new("/tmp/x.db"));
         assert_eq!(shape(&file), [1, 1], "file, activity");
+        let memory = ConnectionProfile::duckdb("scratch", DuckDbSettings::in_memory());
+        assert_eq!(shape(&memory), [1, 1], "where the data is, activity");
+        assert_eq!(
+            sections(&memory, Age::Never)[0].fields[0].value.as_ref(),
+            "in memory"
+        );
         let folder = ConnectionProfile::ddl_folder(
             "Shop schema",
             server.engine,

@@ -7,7 +7,7 @@ use std::path::Path;
 
 use saveslot_conformance::{Target, block_on, exec, ok, targets};
 use saveslot_core::load::{LoadColumn, LoadSpec, LoadTarget, auto_match, create_table_sql};
-use saveslot_core::{EngineKind, StatementOutcome};
+use saveslot_core::{Capabilities, EngineKind, StatementOutcome};
 use saveslot_pg::SessionHandle;
 use saveslot_transfer::import::{ColumnMap, import_stream};
 use saveslot_transfer::read::{ImportFormat, ReadOptions, open};
@@ -54,14 +54,35 @@ fn fixture_columns(engine: EngineKind) -> Vec<LoadColumn> {
         ("id", pick("integer", "INTEGER")),
         ("b", pick("boolean", "BOOLEAN")),
         ("i", pick("bigint", "BIGINT")),
-        ("n", pick("numeric", "NUMERIC")),
+        // A bare `numeric` holds 18 digits in DuckDB.
+        (
+            "n",
+            pick(
+                if engine == EngineKind::DuckDb {
+                    "DECIMAL(38,3)"
+                } else {
+                    "numeric"
+                },
+                "NUMERIC",
+            ),
+        ),
         ("f", pick("double precision", "DOUBLE PRECISION")),
         ("t", pick("text", "TEXT")),
         ("d", pick("date", "TEXT")),
         ("ts", pick("timestamp", "TEXT")),
         ("tstz", pick("timestamptz", "TEXT")),
         ("by", pick("bytea", "BLOB")),
-        ("j", pick("jsonb", "TEXT")),
+        (
+            "j",
+            pick(
+                if engine == EngineKind::DuckDb {
+                    "JSON"
+                } else {
+                    "jsonb"
+                },
+                "TEXT",
+            ),
+        ),
         ("u", pick("uuid", "TEXT")),
     ]
     .into_iter()
@@ -189,10 +210,11 @@ fn every_readable_format_round_trips_the_type_fixture_on_every_engine() {
             assert_eq!((summary.loaded, summary.rejected), (4, 0), "{what}");
             // Excel has no NULL: an empty string and an empty cell read back alike (documented),
             // so `t` is compared with '' as NULL there; every other value must be identical.
-            let by = if matches!(t.engine, EngineKind::MySql | EngineKind::MariaDb) {
-                "`by`"
-            } else {
-                "by"
+            let by = match t.engine {
+                EngineKind::MySql | EngineKind::MariaDb => "`by`",
+                // A reserved word there.
+                EngineKind::DuckDb => "\"by\"",
+                _ => "by",
             };
             let cols = if imf == ImportFormat::Excel {
                 format!("id, b, i, n, f, NULLIF(t, '') AS t, d, ts, tstz, {by}, j, u")
@@ -257,6 +279,15 @@ fn bad_rows_follow_the_error_policy() {
         assert_eq!(scalar(&t, &s, &count), "0", "{}: rolled back", t.name());
 
         let rejects = dir.path().join("rejects.csv");
+        // Skipping a row the database refuses takes a savepoint: without one it says so.
+        if !t.engine.capabilities().contains(Capabilities::SAVEPOINTS) {
+            let policy = ErrorPolicy::WriteRejects { path: rejects };
+            let e = import(&s, &path, &opts, table, cols(), policy, false).expect_err("refused");
+            assert!(e.to_string().contains("no savepoints"), "{}: {e}", t.name());
+            assert_eq!(scalar(&t, &s, &count), "0", "{}: rolled back", t.name());
+            t.drop_table(&s, table);
+            continue;
+        }
         let sum = import(
             &s,
             &path,

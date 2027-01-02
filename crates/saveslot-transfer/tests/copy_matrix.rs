@@ -10,7 +10,7 @@ use saveslot_core::row_diff::{DiffMatch, DiffSide, RowChange, diff_rows};
 use saveslot_core::table_copy::{
     CopyExtras, CopyMode, SourceShape, copy_ddl, load_target, map_columns, select_sql,
 };
-use saveslot_core::{Cell, EngineKind, StatementOutcome};
+use saveslot_core::{Capabilities, Cell, EngineKind, StatementOutcome};
 use saveslot_pg::SessionHandle;
 use saveslot_transfer::copy::copy_stream;
 use saveslot_transfer::{BATCH_ROWS, Control, ErrorPolicy, TransferError};
@@ -30,7 +30,7 @@ fn differs(from: EngineKind, to: EngineKind, column: &str) -> Option<&'static st
     use EngineKind::*;
     match (from, to, column) {
         // SQLite's NUMERIC affinity stores 30 digits as a double; servers keep them all.
-        (Sqlite, Postgres | Cockroach | MySql | MariaDb, "n") => {
+        (Sqlite, Postgres | Cockroach | MySql | MariaDb | DuckDb, "n") => {
             Some("SQLite rounded the source value")
         }
         (MySql | MariaDb, Sqlite, "n") => Some("SQLite stores it as a double"),
@@ -173,7 +173,16 @@ fn copy_named(
     policy: ErrorPolicy,
 ) -> Result<saveslot_transfer::import::ImportSummary, TransferError> {
     let desc = block_on(from.describe_table(src.database(), src.schema(), source)).unwrap();
-    let columns = map_columns(src.engine, dst.engine, &desc.columns, &[]);
+    // The fixture has a 30-digit number, which the type DuckDB gets for an unbounded one does not
+    // hold: the user would set the column's type, as here.
+    let overrides: Vec<Option<String>> = desc
+        .columns
+        .iter()
+        .map(|c| {
+            (dst.engine == EngineKind::DuckDb && c.name == "n").then(|| "DECIMAL(38,3)".to_owned())
+        })
+        .collect();
+    let columns = map_columns(src.engine, dst.engine, &desc.columns, &overrides);
     let target = load_target(None, copy, &columns);
     let ddl = copy_ddl(
         dst.engine,
@@ -243,6 +252,11 @@ fn the_type_fixture_copies_between_every_pair_of_engines() {
                 if differs(src.engine, dst.engine, c).is_some() {
                     continue;
                 }
+                // `by` is a reserved word in DuckDB.
+                let c = match (dst.engine, c) {
+                    (EngineKind::DuckDb, "by") => "\"by\"",
+                    (_, c) => c,
+                };
                 for (a, b) in [(COPY, REFERENCE), (REFERENCE, COPY)] {
                     let sql = format!(
                         "SELECT count(*) FROM (SELECT id, CAST({c} AS TEXT) FROM {a} \
@@ -305,43 +319,52 @@ fn replace_and_append_and_a_bad_row_under_each_policy() {
             CopyMode::Append,
             ErrorPolicy::Stop,
         );
-        assert!(
-            matches!(&stop, Err(TransferError::Row(e)) if e.row == 1),
-            "{name}: {stop:?}"
-        );
+        // A key that is already there is reported with its row where a row can be tried alone;
+        // DuckDB names the key.
+        let skips = t.engine.capabilities().contains(Capabilities::SAVEPOINTS);
+        match &stop {
+            Err(TransferError::Row(e)) if skips => assert_eq!(e.row, 1, "{name}"),
+            Err(TransferError::Source(e)) if !skips => {
+                assert!(e.to_string().contains("Duplicate key"), "{name}: {e}")
+            }
+            other => panic!("{name}: {other:?}"),
+        }
         assert_eq!(
             scalar(&t, &s, &format!("SELECT count(*) FROM {COPY2}")),
             "4"
         );
-        exec(&s, &format!("DELETE FROM {COPY2} WHERE id IN (2, 4)"));
-        let skip = copy_named(
-            &t,
-            &s,
-            &t,
-            &w,
-            (SOURCE2, COPY2),
-            CopyMode::Append,
-            ErrorPolicy::SkipAndLog { max_errors: 10 },
-        )
-        .unwrap();
-        assert_eq!((skip.loaded, skip.rejected), (2, 2), "{name}");
-        assert_eq!(
-            skip.errors[0].row, 1,
-            "{name}: rows are numbered in the source"
-        );
-        let too_many = copy_named(
-            &t,
-            &s,
-            &t,
-            &w,
-            (SOURCE2, COPY2),
-            CopyMode::Append,
-            ErrorPolicy::SkipAndLog { max_errors: 1 },
-        );
-        assert!(
-            matches!(too_many, Err(TransferError::TooManyErrors { .. })),
-            "{name}"
-        );
+        // Without savepoints a refused row cannot be skipped: DuckDB's own suite checks that.
+        if skips {
+            exec(&s, &format!("DELETE FROM {COPY2} WHERE id IN (2, 4)"));
+            let skip = copy_named(
+                &t,
+                &s,
+                &t,
+                &w,
+                (SOURCE2, COPY2),
+                CopyMode::Append,
+                ErrorPolicy::SkipAndLog { max_errors: 10 },
+            )
+            .unwrap();
+            assert_eq!((skip.loaded, skip.rejected), (2, 2), "{name}");
+            assert_eq!(
+                skip.errors[0].row, 1,
+                "{name}: rows are numbered in the source"
+            );
+            let too_many = copy_named(
+                &t,
+                &s,
+                &t,
+                &w,
+                (SOURCE2, COPY2),
+                CopyMode::Append,
+                ErrorPolicy::SkipAndLog { max_errors: 1 },
+            );
+            assert!(
+                matches!(too_many, Err(TransferError::TooManyErrors { .. })),
+                "{name}"
+            );
+        }
         exec(&s, &format!("DELETE FROM {COPY2}"));
         exec(&s, &format!("INSERT INTO {COPY2} (id) VALUES (99)"));
         let replaced = copy_named(

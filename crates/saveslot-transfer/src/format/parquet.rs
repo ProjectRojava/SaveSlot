@@ -372,4 +372,55 @@ mod tests {
         let e = w.write_rows(&[row(&[Some("infinity")])]).unwrap_err();
         assert!(e.to_string().starts_with("row 2, column \"ts\""), "{e}");
     }
+
+    #[test]
+    fn duckdb_columns_are_typed_by_their_type_names() {
+        let columns = crate::format::test_util::cols(&[
+            ("i", "BIGINT"),
+            ("f", "DOUBLE"),
+            ("d", "DATE"),
+            ("ts", "TIMESTAMP"),
+            ("by", "BLOB"),
+            ("huge", "HUGEINT"),
+            ("list", "INTEGER[]"),
+        ]);
+        let huge = "170141183460469231731687303715884105727";
+        let rows = [row(&[
+            Some("42"),
+            Some("inf"),
+            Some("2026-01-31"),
+            Some("2026-01-31 12:34:56"),
+            Some("\\x00ff"),
+            Some(huge),
+            Some("[1, NULL]"),
+        ])];
+        let mut out = Vec::new();
+        {
+            let mut w = ParquetWriter::new(&mut out, EngineKind::DuckDb);
+            w.begin(&columns).unwrap();
+            w.write_rows(&rows).unwrap();
+            w.finish().unwrap();
+        }
+        let b = ParquetRecordBatchReaderBuilder::try_new(bytes::Bytes::from(out)).unwrap();
+        let types: Vec<String> = b
+            .schema()
+            .fields()
+            .iter()
+            .map(|f| f.data_type().to_string())
+            .collect();
+        let mut reader = b.build().unwrap();
+        let batch = reader.next().unwrap().unwrap();
+        assert_eq!(types[0], "Int64");
+        assert_eq!(types[1], "Float64");
+        assert_eq!(types[2], "Date32");
+        assert!(types[3].starts_with("Timestamp"), "{types:?}");
+        assert_eq!(types[4], "Binary");
+        assert_eq!(&types[5..], ["Utf8", "Utf8"]);
+        assert_eq!(
+            batch.column(1).as_primitive::<Float64Type>().value(0),
+            f64::INFINITY
+        );
+        assert_eq!(batch.column(5).as_string::<i32>().value(0), huge);
+        assert_eq!(batch.column(6).as_string::<i32>().value(0), "[1, NULL]");
+    }
 }

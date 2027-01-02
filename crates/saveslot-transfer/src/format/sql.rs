@@ -70,7 +70,7 @@ impl SqlOptions {
                 "ON DUPLICATE KEY UPDATE updates a row that clashes on any unique key of the \
                  table, not only the key you named.",
             ),
-            EngineKind::Postgres | EngineKind::Cockroach => None,
+            EngineKind::Postgres | EngineKind::Cockroach | EngineKind::DuckDb => None,
         }
     }
 }

@@ -36,7 +36,9 @@ pub fn classify(type_name: &str) -> TypeClass {
     match base {
         "smallint" | "integer" | "bigint" | "int" | "int2" | "int4" | "int8" | "numeric"
         | "decimal" | "real" | "double precision" | "float" | "float4" | "float8" | "oid"
-        | "money" | "serial" | "bigserial" | "tinyint" | "mediumint" | "double" | "year" => {
+        | "money" | "serial" | "bigserial" | "tinyint" | "mediumint" | "double" | "year"
+        // DuckDB's.
+        | "utinyint" | "usmallint" | "uinteger" | "ubigint" | "hugeint" | "uhugeint" | "bignum" => {
             TypeClass::Number
         }
         "boolean" | "bool" => TypeClass::Bool,
@@ -57,7 +59,11 @@ pub fn classify(type_name: &str) -> TypeClass {
         | "time"
         | "timetz"
         | "time with time zone"
-        | "time without time zone" => TypeClass::Timestamp,
+        | "time without time zone"
+        | "timestamp_s"
+        | "timestamp_ms"
+        | "timestamp_ns"
+        | "time_ns" => TypeClass::Timestamp,
         "interval" => TypeClass::Interval,
         _ => TypeClass::Other,
     }
@@ -408,6 +414,24 @@ mod tests {
             ("tsrange", TypeClass::Other),
         ] {
             assert_eq!(classify(n), c, "{n}");
+        }
+    }
+
+    #[test]
+    fn duckdbs_own_type_names_are_classed() {
+        for n in [
+            "UTINYINT",
+            "USMALLINT",
+            "UINTEGER",
+            "UBIGINT",
+            "HUGEINT",
+            "UHUGEINT",
+            "BIGNUM",
+        ] {
+            assert_eq!(classify(n), TypeClass::Number, "{n}");
+        }
+        for n in ["TIMESTAMP_S", "TIMESTAMP_MS", "TIMESTAMP_NS", "TIME_NS"] {
+            assert_eq!(classify(n), TypeClass::Timestamp, "{n}");
         }
     }
 

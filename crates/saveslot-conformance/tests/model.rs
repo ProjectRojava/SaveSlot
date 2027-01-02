@@ -23,6 +23,11 @@ const NOW: u64 = 1_700_000_000;
 /// schema changes under them), the only one on SQLite.
 fn setup(t: &saveslot_conformance::Target, s: &SessionHandle, p: &str) -> String {
     let mut stmts = Vec::new();
+    // DuckDB has no `ON DELETE` but the default.
+    let on_delete = match t.engine {
+        saveslot_core::EngineKind::DuckDb => "",
+        _ => " ON DELETE CASCADE",
+    };
     let schema = if MYSQL_FAMILY.contains(&t.engine) {
         // The database the session is in: the profile's, or one a test made for itself.
         s.info().current_database.clone()
@@ -41,7 +46,7 @@ fn setup(t: &saveslot_conformance::Target, s: &SessionHandle, p: &str) -> String
         format!("CREATE TABLE {p}_parent (id INTEGER PRIMARY KEY, name VARCHAR(255) NOT NULL)"),
         format!(
             // A table-level key: MySQL reads a column-level `REFERENCES` and ignores it.
-            "CREATE TABLE {p}_child (id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL, qty INTEGER DEFAULT 1, FOREIGN KEY (parent_id) REFERENCES {p}_parent (id) ON DELETE CASCADE)"
+            "CREATE TABLE {p}_child (id INTEGER PRIMARY KEY, parent_id INTEGER NOT NULL, qty INTEGER DEFAULT 1, FOREIGN KEY (parent_id) REFERENCES {p}_parent (id){on_delete})"
         ),
         format!("CREATE INDEX {p}_child_qty ON {p}_child (qty)"),
         format!(
@@ -111,7 +116,11 @@ fn every_engine_describes_tables_keys_indexes_and_views() {
             .expect("a foreign key references a table");
         assert_eq!(target.table, format!("{p}_parent"), "{n}");
         assert_eq!(target.columns, ["id"], "{n}");
-        assert_eq!(target.on_delete, "CASCADE", "{n}");
+        let on_delete = match t.engine {
+            saveslot_core::EngineKind::DuckDb => "NO ACTION",
+            _ => "CASCADE",
+        };
+        assert_eq!(target.on_delete, on_delete, "{n}");
         assert!(
             table.indexes.iter().any(|i| i.keys.len() == 1
                     // MySQL writes the identifier quoted, as its own `SHOW CREATE` does.
@@ -176,8 +185,9 @@ fn the_model_knows_what_a_view_and_a_child_table_depend_on() {
             "{n}: the child references the parent"
         );
         // SQLite keeps no dependency catalog; edges derived from view text arrive with Phase 11.
-        // MySQL's views are read without their dependencies (ADR-083).
-        if t.engine != saveslot_core::EngineKind::Sqlite && !MYSQL_FAMILY.contains(&t.engine) {
+        // MySQL's views are read without their dependencies (ADR-083), and so are DuckDB's, until
+        // DuckDB plan 5.
+        if !single_schema(&t) && t.engine != saveslot_core::EngineKind::DuckDb {
             assert!(
                 uses(&view).contains(&child),
                 "{n}: the view reads the child"
@@ -494,6 +504,10 @@ mod pipeline {
 #[test]
 fn a_relations_size_is_read_on_demand() {
     for t in targets_skipping(&MYSQL_FAMILY, SKIP_MYSQL) {
+        if t.engine == saveslot_core::EngineKind::DuckDb {
+            eprintln!("SKIP DuckDB: it tells no size per table");
+            continue;
+        }
         let p = "phase10_model_f";
         let s = t.connect();
         let schema = setup(&t, &s, p);

@@ -325,7 +325,8 @@ impl MainWindow {
                 .child(dot(green))
                 .child(t!("status-local-file"))
         };
-        if runs {
+        // A database in memory has neither a connection nor a file to report on.
+        if runs && (network || lost || reconnecting || profile.file_path().is_some()) {
             left.push(
                 health
                     .debug_selector(|| "status-health".into())

@@ -4,6 +4,16 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- macOS: download SaveSlot as a disk image (`.dmg`) and drag it to Applications.
+- Open DuckDB files, or a DuckDB database in memory: browse, edit and query them.
+- DuckDB: the grid knows each column's type, so numbers line up and add up in the selection totals, and dates and choice columns get their own editors.
+- DuckDB: lists, structs and maps are edited in the value editor, which refuses text DuckDB cannot read and says why.
+- DuckDB: query results are read-only, and the line above them says why and where to edit the rows.
+- DuckDB: import files, copy tables into it and generate test data. A row it refuses stops the load; DuckDB cannot skip it.
+- DuckDB: a number column made by an import or a copy refuses values it would round, instead of rounding them.
+
 ### Changed
 
 - The source of a function, procedure, trigger or rule has an **Edit…** button, so the editor and **Record run…** are one click away.
@@ -12,6 +22,11 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Fixed
 
+- Putting a true/false cell back to its stored value no longer leaves a pending change.
+- SQLite: setting a true/false cell stores 1 or 0. Before, it stored text that SQLite reads as false; set such cells again to repair them.
+- SQLite: importing true/false values into a new table creates a `BOOLEAN` column and stores 1 or 0. Before, it stored text that SQLite reads as false; import such tables again.
+- A long reason for a failed connection wraps inside the connections window instead of being cut off.
+- Pressing Enter or F2 while editing a cell in a table keeps what you typed, instead of putting the old value back.
 - **Commit and close** keeps the tab open when the commit fails or is not confirmed, and says so. Before, the changes could be lost without a word.
 - When SaveSlot asks about an open transaction, Enter cancels instead of rolling back.
 - A transaction that has already failed is no longer offered **Commit and close**.
@@ -29,9 +44,22 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 
 ### Internal
 
+- A DuckDB edit test no longer fails on a slow build machine.
 - Tests for the findings of the 0.10.0 check.
 - ADR-108: when a tab with an open transaction closes.
 - Results of checking 0.10.0 in a real window, with what was not run (`docs/testing/results-0.10.0.md`).
+- v0.11 plan: added loading more rows of a result, and corrected the criteria for opening newer files and for upgrading from 0.10.
+- v0.11 plan: signed builds for macOS, Windows and Linux, and the macOS disk image (phase 21a).
+- v0.11 plan: the first of five build plans for DuckDB (phase 19), with what a trial of DuckDB 2.0.1 showed.
+- Spikes S27 and S28 try DuckDB 2.0.1 as an engine, and ADR-109 sets out how SaveSlot uses it.
+- DuckDB is a known engine: its profile, capabilities and SQL. Nothing connects to it yet, and `connections.toml` only takes its newer format (3) once it holds a DuckDB profile.
+- New crate `saveslot-duckdb` (`duckdb` 1.20001.0, built from source): one open database per file, shared by its sessions, which never download or load extensions, hold read-only sessions to reading and refuse statements that read an open database file. It runs, streams, times out and cancels statements, with every value as DuckDB writes it, and applies edits and schema changes in one transaction. The `.deb` now asks for `libstdc++6` and `libgcc-s1`.
+- DuckDB connections open, with the explorer, queries and edits, and pass the shared driver tests. A schema is read in one pass, and a script that continues after errors is refused as one transaction, as DuckDB has no savepoints.
+- The connection form offers DuckDB with its own icon (ADR-088), and only offers recent files the chosen database can open. SQLite and DuckDB sessions share one loop. The status bar leaves out **Local file** for a database in memory.
+- Updated `zbus` (to 5.19.3 and 6.12.0) and `zvariant` (to 5.15.2), which fix RUSTSEC-2026-0740, RUSTSEC-2026-0741 and RUSTSEC-2026-0752 (Linux).
+- The long connection error test stays within Windows' path rules.
+- The completion timing test allows for a slow CI runner.
+- The refusal of statements that read an open DuckDB file, and its tests, handle Windows paths.
 
 ## [0.10.0] - 2026-12-29
 

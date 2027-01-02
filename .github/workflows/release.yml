@@ -86,6 +86,7 @@ jobs:
           path: |
             dist/*.tar.gz
             dist/*.zip
+            dist/*.dmg
             dist/*.deb
             dist/*.sha256
           if-no-files-found: error

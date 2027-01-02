@@ -153,7 +153,7 @@ pub fn offered(engine: EngineKind, target: &Target) -> Vec<Action> {
         EngineKind::MySql | EngineKind::MariaDb if table => {
             vec![Analyze { verbose: false }, Optimize, Check, Repair]
         }
-        EngineKind::MySql | EngineKind::MariaDb => Vec::new(),
+        EngineKind::MySql | EngineKind::MariaDb | EngineKind::DuckDb => Vec::new(),
     }
 }
 

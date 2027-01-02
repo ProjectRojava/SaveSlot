@@ -309,6 +309,9 @@ pub struct ConnectionProfile {
     /// SQLite only: the file and how to open it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sqlite: Option<SqliteSettings>,
+    /// DuckDB only: the file, or memory, and how to open it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duckdb: Option<DuckDbSettings>,
     /// A folder of DDL files instead of a server or a file; `engine` is then only its dialect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ddl: Option<DdlSettings>,
@@ -522,6 +525,58 @@ impl SqliteSettings {
     }
 }
 
+/// How a DuckDB database is opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DuckDbOpenMode {
+    /// The file must exist.
+    #[default]
+    ReadWrite,
+    ReadOnly,
+    /// Created when missing.
+    Create,
+    /// No file: the data is gone when the last session closes.
+    Memory,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DuckDbSettings {
+    /// Empty in memory.
+    #[serde(default, skip_serializing_if = "is_no_path")]
+    pub path: PathBuf,
+    #[serde(default)]
+    pub open_mode: DuckDbOpenMode,
+}
+
+fn is_no_path(path: &Path) -> bool {
+    path.as_os_str().is_empty()
+}
+
+impl DuckDbSettings {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            open_mode: DuckDbOpenMode::ReadWrite,
+        }
+    }
+
+    pub fn in_memory() -> Self {
+        Self {
+            path: PathBuf::new(),
+            open_mode: DuckDbOpenMode::Memory,
+        }
+    }
+
+    /// The name DuckDB gives the database: the file's, up to its first dot.
+    pub fn database_name(&self) -> String {
+        if self.open_mode == DuckDbOpenMode::Memory {
+            return "memory".into();
+        }
+        let file = self.path.file_name().unwrap_or_default().to_string_lossy();
+        file.split('.').next().unwrap_or_default().to_owned()
+    }
+}
+
 /// A folder of `.sql` DDL files opened as a data source: browsed and completed against, never run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DdlSettings {
@@ -585,6 +640,7 @@ impl ConnectionProfile {
             name: name.into(),
             engine: crate::EngineKind::Postgres,
             sqlite: None,
+            duckdb: None,
             ddl: None,
             color: EnvTag::None,
             folder: None,
@@ -622,6 +678,41 @@ impl ConnectionProfile {
         p
     }
 
+    /// A profile for a DuckDB file or an in-memory DuckDB database.
+    pub fn duckdb(name: impl Into<String>, settings: DuckDbSettings) -> Self {
+        let mut p = Self::new(name);
+        p.engine = crate::EngineKind::DuckDb;
+        p.read_only = settings.open_mode == DuckDbOpenMode::ReadOnly;
+        p.database = settings.database_name();
+        p.duckdb = Some(settings);
+        p.auth = AuthMethod::None;
+        p
+    }
+
+    /// The database file of an embedded engine. `None` for a server, a DDL folder and memory.
+    pub fn file_path(&self) -> Option<&Path> {
+        if self.engine != crate::EngineKind::DuckDb {
+            return self.sqlite.as_ref().map(|s| s.path.as_path());
+        }
+        self.duckdb
+            .as_ref()
+            .filter(|s| s.open_mode != DuckDbOpenMode::Memory)
+            .map(|s| s.path.as_path())
+    }
+
+    /// Points a profile that has a [`file_path`](Self::file_path) at another file.
+    pub fn set_file_path(&mut self, path: PathBuf) {
+        if self.engine != crate::EngineKind::DuckDb {
+            if let Some(s) = &mut self.sqlite {
+                s.path = path;
+            }
+        } else if let Some(s) = &mut self.duckdb
+            && s.open_mode != DuckDbOpenMode::Memory
+        {
+            s.path = path;
+        }
+    }
+
     /// A profile for a folder of DDL files written in `dialect`.
     pub fn ddl_folder(
         name: impl Into<String>,
@@ -654,13 +745,18 @@ impl ConnectionProfile {
         }
     }
 
-    /// `user@host:port/db`, or the path for SQLite and DDL folders.
+    /// `user@host:port/db`, or the path for files and DDL folders.
     pub fn summary(&self) -> String {
         if let Some(d) = &self.ddl {
             return d.path.display().to_string();
         }
-        if let Some(s) = self.sqlite.as_ref().filter(|_| !self.engine.is_networked()) {
-            return s.path.display().to_string();
+        if !self.engine.is_networked() {
+            if let Some(path) = self.file_path() {
+                return path.display().to_string();
+            }
+            if self.engine == crate::EngineKind::DuckDb && self.duckdb.is_some() {
+                return "in memory".into();
+            }
         }
         format!(
             "{}@{}:{}/{}",
@@ -669,7 +765,7 @@ impl ConnectionProfile {
     }
 
     /// Whether `self` and `other` open the same thing: the same folder read in the same dialect for
-    /// DDL folders, the same file for SQLite, otherwise the same
+    /// DDL folders, the same file opened by the same engine, otherwise the same
     /// user on the same database, host and port, reached the same way. Name, folder, colour and
     /// session options do not count: they change how a connection looks or behaves, not what it
     /// reaches, so two entries differing only in those are duplicates.
@@ -683,10 +779,9 @@ impl ConnectionProfile {
             return false;
         }
         if !self.engine.is_networked() {
-            return match (&self.sqlite, &other.sqlite) {
-                (Some(a), Some(b)) => a.path == b.path,
-                _ => false,
-            };
+            return self.engine == other.engine
+                && self.file_path().is_some()
+                && self.file_path() == other.file_path();
         }
         self.host.trim().eq_ignore_ascii_case(other.host.trim())
             && self.port == other.port
@@ -701,19 +796,31 @@ impl ConnectionProfile {
 
     fn validate_file(&self, exists: Exists) -> Result<(), CoreError> {
         let bad = |m: String| Err(CoreError::Invalid(m));
-        let Some(s) = &self.sqlite else {
+        let opened = match self.engine {
+            crate::EngineKind::DuckDb => match &self.duckdb {
+                Some(s) if s.open_mode == DuckDbOpenMode::Memory => return Ok(()),
+                s => s
+                    .as_ref()
+                    .map(|s| (&s.path, s.open_mode == DuckDbOpenMode::Create)),
+            },
+            _ => self
+                .sqlite
+                .as_ref()
+                .map(|s| (&s.path, s.open_mode == SqliteOpenMode::Create)),
+        };
+        let Some((path, creates)) = opened else {
             return bad(format!(
                 "{} needs a database file",
                 self.engine.display_name()
             ));
         };
-        if s.path.as_os_str().is_empty() {
+        if path.as_os_str().is_empty() {
             return bad("choose a database file".into());
         }
-        if s.open_mode != SqliteOpenMode::Create && !exists(&s.path) {
-            return bad(format!("database file not found: {}", s.path.display()));
+        if !creates && !exists(path) {
+            return bad(format!("database file not found: {}", path.display()));
         }
-        if self.read_only && s.open_mode == SqliteOpenMode::Create {
+        if self.read_only && creates {
             return bad("a read-only connection cannot create the file".into());
         }
         Ok(())
@@ -765,15 +872,14 @@ impl ConnectionProfile {
                 .into_iter()
                 .collect();
         }
-        let file = self.sqlite.as_ref().map(|s| &s.path);
         let tls = [
             &self.tls.ca_path,
             &self.tls.client_cert,
             &self.tls.client_key,
         ];
-        file.into_iter()
-            .chain(tls.into_iter().flatten())
-            .map(PathBuf::as_path)
+        self.file_path()
+            .into_iter()
+            .chain(tls.into_iter().flatten().map(PathBuf::as_path))
             .filter(|p| !is_network_path(p) && !p.is_file())
             .collect()
     }

@@ -22,6 +22,9 @@ use crate::exec::{NoticeQueue, exec_statement};
 use crate::tls::{RustlsConnector, client_config};
 
 pub(crate) mod ddl;
+#[cfg(feature = "duckdb")]
+mod duckdb;
+mod embedded;
 mod late_cancels;
 mod mysql;
 mod sqlite;
@@ -93,7 +96,9 @@ enum Command {
         rx: mpsc::Receiver<crate::load::LoadMsg>,
         ready: oneshot::Sender<Result<(), CoreError>>,
     },
-    /// Engine-specific work for a SQLite session; any other actor drops it (`SessionClosed`).
+    /// Work for the engine of an embedded session; any other actor drops it (`SessionClosed`).
+    Embedded(embedded::EmbeddedJob),
+    /// Backup and restore on a SQLite session; any other actor drops it.
     Sqlite(sqlite::SqliteJob),
     /// Engine-specific work for a MySQL or MariaDB session; any other actor drops it.
     MySql(mysql::MySqlJob),
@@ -268,6 +273,9 @@ pub(crate) enum Canceller {
     Fake(Arc<AtomicBool>),
     /// `sqlite3_interrupt`: stops the statement running on the engine's thread.
     Sqlite(Arc<saveslot_sqlite::InterruptHandle>),
+    /// Stops the statement running on a DuckDB session's thread.
+    #[cfg(feature = "duckdb")]
+    DuckDb(Arc<saveslot_duckdb::InterruptHandle>),
     /// `KILL QUERY` over a side connection, sent only while the session is busy.
     MySql(
         Arc<saveslot_mysql::KillHandle>,
@@ -297,6 +305,11 @@ impl Canceller {
                 Ok(())
             }
             Canceller::Sqlite(h) => {
+                h.interrupt();
+                Ok(())
+            }
+            #[cfg(feature = "duckdb")]
+            Canceller::DuckDb(h) => {
                 h.interrupt();
                 Ok(())
             }
@@ -584,6 +597,16 @@ impl SessionHandle {
         if matches!(profile.engine, EngineKind::MySql | EngineKind::MariaDb) {
             return Self::connect_mysql(rt, profile, password).await;
         }
+        // Not left to the PostgreSQL connect below: the profile's host is only a default.
+        if profile.engine == EngineKind::DuckDb {
+            #[cfg(feature = "duckdb")]
+            return Self::connect_duckdb(profile).await;
+            #[cfg(not(feature = "duckdb"))]
+            return Err(CoreError::Connect {
+                kind: ConnectErrorKind::Other,
+                details: "This build of SaveSlot has no DuckDB support.".into(),
+            });
+        }
         let profile = profile.clone();
         let (tx_res, rx_res) = oneshot::channel();
         // The connect needs the tokio reactor, so it runs on the driver runtime; the caller only
@@ -800,7 +823,7 @@ impl SessionHandle {
                         let _ = reply.send(Err(CoreError::Invalid("not a fake session".into())));
                     }
                     // Dropping the job drops its reply: the caller sees `SessionClosed`.
-                    Command::Sqlite(_) | Command::MySql(_) => {}
+                    Command::Embedded(_) | Command::Sqlite(_) | Command::MySql(_) => {}
                     Command::Close => break,
                 }
                 // For a command that does not set it itself but had to wait above.
@@ -977,7 +1000,7 @@ impl SessionHandle {
                             statements: statements.len(),
                         }));
                     }
-                    Command::Sqlite(_) | Command::MySql(_) => {}
+                    Command::Embedded(_) | Command::Sqlite(_) | Command::MySql(_) => {}
                     Command::Close => break,
                 }
             }
@@ -1786,6 +1809,35 @@ pub(crate) fn to_core(e: &tokio_postgres::Error) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Its host and port are defaults that were never meant.
+    #[cfg(not(feature = "duckdb"))]
+    #[test]
+    fn a_duckdb_profile_is_refused_and_not_taken_for_postgresql() {
+        let rt = DriverRuntime::new(1).unwrap();
+        let settings = saveslot_core::DuckDbSettings::in_memory();
+        let p = ConnectionProfile::duckdb("d", settings);
+        let refused = rt.handle().block_on(SessionHandle::connect(&rt, &p, None));
+        let Err(CoreError::Connect { details, .. }) = refused else {
+            panic!("connected, or another error");
+        };
+        assert_eq!(details, "This build of SaveSlot has no DuckDB support.");
+    }
+
+    /// Its host and port are defaults that were never meant.
+    #[cfg(feature = "duckdb")]
+    #[test]
+    fn a_duckdb_profile_opens_duckdb_and_not_postgresql() {
+        let rt = DriverRuntime::new(1).unwrap();
+        let settings = saveslot_core::DuckDbSettings::in_memory();
+        let p = ConnectionProfile::duckdb("d", settings);
+        let session = rt
+            .handle()
+            .block_on(SessionHandle::connect(&rt, &p, None))
+            .unwrap();
+        assert_eq!(session.info().engine, EngineKind::DuckDb);
+        assert!(session.is_embedded());
+    }
 
     #[test]
     fn version_parsing() {

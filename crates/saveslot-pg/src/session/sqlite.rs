@@ -1,66 +1,41 @@
-//! SQLite sessions (ADR-018): the same [`SessionHandle`] and commands, served by a
-//! [`saveslot_sqlite::Engine`] on a dedicated OS thread. SQLite calls block, so they never run on
-//! the driver runtime or the UI thread; the handle's futures still await only `tokio::sync`.
+//! SQLite sessions (ADR-018): [`saveslot_sqlite::Engine`] behind the embedded engines' loop, and
+//! backup and restore, which only SQLite has.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
-use saveslot_core::{ApplyError, ConnectionProfile, CoreError, StreamEvent};
-use saveslot_sqlite::Engine;
-use tokio::sync::{mpsc, oneshot, watch};
-
-use super::{Canceller, Command, Envelope, SessionHandle, SessionState};
-
-/// Work for the engine's thread (introspection and other engine-specific calls).
-pub(crate) type SqliteJob = Box<dyn FnOnce(&mut Engine) + Send>;
-
+use saveslot_core::load::LoadSpec;
 use saveslot_core::timing::OpKind;
+use saveslot_core::{
+    ApplyError, ApplyOptions, ApplyOutcome, ConnectionProfile, CoreError, DatabaseInfo, EditPlan,
+    ExecOptions, ExecResult, RelationInfo, ResultSet, SchemaError, SchemaInfo, SchemaOutcome,
+    SchemaStatement, ServerInfo, StreamEvent, TableColumn, TableDescription,
+};
+use saveslot_model::{Level, RelationStats, SchemaModel};
+use saveslot_sqlite::Engine;
+use tokio::sync::{mpsc, oneshot};
+
+use super::embedded::EmbeddedEngine;
+use super::{Canceller, Command, SessionHandle};
+use crate::load::LoadMsg;
+
+/// Work for the engine's thread that only SQLite can do.
+pub(crate) type SqliteJob = Box<dyn FnOnce(&mut Engine) + Send>;
 
 impl SessionHandle {
     /// Open the profile's file on a new thread. The future resolves once the file is open.
     pub(super) async fn connect_sqlite(profile: &ConnectionProfile) -> Result<Self, CoreError> {
-        profile.validate()?;
-        let profile = profile.clone();
-        let (opened_tx, opened_rx) = oneshot::channel();
-        let (tx, rx) = mpsc::channel::<Envelope>(16);
-        let (state_tx, state_rx) = watch::channel(SessionState::Idle);
-        let tx_status = Arc::new(AtomicU8::new(0));
-        let thread_tx_status = tx_status.clone();
-        std::thread::Builder::new()
-            .name("saveslot-sqlite".into())
-            .spawn(move || {
-                let engine = match Engine::open(&profile) {
-                    Ok(e) => e,
-                    Err(e) => {
-                        let _ = opened_tx.send(Err(e));
-                        return;
-                    }
-                };
-                let info = Arc::new(engine.info().clone());
-                let interrupt = Arc::new(engine.interrupt_handle());
-                if opened_tx.send(Ok((info, interrupt))).is_err() {
-                    // The caller gave up on connecting; close the file.
-                    return;
-                }
-                serve(engine, rx, &state_tx, &thread_tx_status);
-            })
-            .map_err(|e| CoreError::Invalid(format!("could not start the SQLite thread: {e}")))?;
-        let (info, interrupt) = opened_rx.await.map_err(|_| CoreError::SessionClosed)??;
-        Ok(Self {
-            tx,
-            cancel: Canceller::Sqlite(interrupt),
-            state: state_rx,
-            info,
-            tx_status,
-            cancels: Default::default(),
-            timing: Default::default(),
-            folder: None,
+        Self::connect_embedded("saveslot-sqlite", profile, |profile| {
+            let engine = Engine::open(profile)?;
+            let cancel = Canceller::Sqlite(Arc::new(engine.interrupt_handle()));
+            Ok((engine, cancel))
         })
+        .await
     }
 
-    /// Run `f` on the engine of a SQLite session. Other sessions refuse the job (their actor drops
-    /// it), which surfaces as `SessionClosed`; callers branch on the engine first.
-    pub(crate) async fn on_sqlite<T: Send + 'static>(
+    /// Run `f` on the engine of a SQLite session.
+    async fn on_sqlite<T: Send + 'static>(
         &self,
         f: impl FnOnce(&mut Engine) -> Result<T, CoreError> + Send + 'static,
     ) -> Result<T, CoreError> {
@@ -138,87 +113,96 @@ impl SessionHandle {
     }
 }
 
-/// The engine thread's loop: one command at a time, until every handle is gone or `Close`.
-fn serve(
-    mut engine: Engine,
-    mut rx: mpsc::Receiver<Envelope>,
-    state: &watch::Sender<SessionState>,
-    tx_status: &AtomicU8,
-) {
-    while let Some(envelope) = rx.blocking_recv() {
-        let cmd = envelope.open();
-        if matches!(cmd, Command::Close) {
-            break;
-        }
-        let _ = state.send(SessionState::Busy);
-        match cmd {
-            Command::Ping { reply } => {
-                let _ = reply.send(engine.ping());
-            }
-            Command::Query {
-                sql,
-                max_rows,
-                timeout,
-                reply,
-            } => {
-                let res = engine.query_timeout(&sql, max_rows, timeout).map(Arc::new);
-                let _ = reply.send(res);
-            }
-            Command::Params { sql, params, reply } => {
-                let _ = reply.send(engine.query_params(&sql, &params).map(Arc::new));
-            }
-            Command::Exec {
-                sql,
-                binds,
-                opts,
-                reply,
-            } => {
-                let res = engine.execute_bound(&sql, &binds.values, opts);
-                tx_status.store(res.tx.to_u8(), Ordering::SeqCst);
-                let _ = reply.send(res);
-            }
-            Command::Apply { plan, opts, reply } => {
-                let res = if plan.engine == saveslot_core::EngineKind::Sqlite {
-                    engine.apply(&plan, opts)
-                } else {
-                    Err(ApplyError::Session(
-                        "the plan was made for another engine".into(),
-                    ))
-                };
-                let _ = reply.send(res);
-            }
-            Command::RunSchema {
-                statements,
-                atomic,
-                reply,
-            } => {
-                let _ = reply.send(engine.run_schema(&statements, atomic));
-            }
-            Command::Stream {
-                sql,
-                params,
-                batch_rows,
-                out,
-                ..
-            } => {
-                // Cancel interrupts the statement (`Canceller::Sqlite`); a dropped receiver stops
-                // it through `emit`.
-                engine.stream(&sql, &params, batch_rows, &mut |ev: StreamEvent| {
-                    out.blocking_send(ev).is_ok()
-                });
-            }
-            Command::Sleep { reply, .. } => {
-                let _ = reply.send(Err(CoreError::Invalid("not a fake session".into())));
-            }
-            Command::Load { spec, rx, ready } => {
-                crate::load::serve_sqlite_load(&mut engine, spec, rx, ready)
-            }
-            Command::Sqlite(job) => job(&mut engine),
-            // Dropping the job drops its reply: the caller sees `SessionClosed`.
-            Command::MySql(_) => {}
-            Command::Close => {}
-        }
-        let _ = state.send(SessionState::Idle);
+impl EmbeddedEngine for Engine {
+    fn info(&self) -> &ServerInfo {
+        Engine::info(self)
     }
-    // `engine` drops here and closes the file.
+    fn ping(&self) -> Result<Duration, CoreError> {
+        Engine::ping(self)
+    }
+    fn query_timeout(
+        &mut self,
+        sql: &str,
+        max_rows: usize,
+        timeout: Option<Duration>,
+    ) -> Result<ResultSet, CoreError> {
+        Engine::query_timeout(self, sql, max_rows, timeout)
+    }
+    fn query_params(&mut self, sql: &str, params: &[String]) -> Result<ResultSet, CoreError> {
+        Engine::query_params(self, sql, params)
+    }
+    fn execute_bound(
+        &mut self,
+        sql: &str,
+        binds: &[Option<String>],
+        opts: ExecOptions,
+    ) -> ExecResult {
+        Engine::execute_bound(self, sql, binds, opts)
+    }
+    fn apply(&mut self, plan: &EditPlan, opts: ApplyOptions) -> Result<ApplyOutcome, ApplyError> {
+        Engine::apply(self, plan, opts)
+    }
+    fn run_schema(
+        &mut self,
+        statements: &[SchemaStatement],
+        atomic: bool,
+    ) -> Result<SchemaOutcome, SchemaError> {
+        Engine::run_schema(self, statements, atomic)
+    }
+    fn stream(
+        &mut self,
+        sql: &str,
+        params: &[String],
+        batch_rows: usize,
+        emit: &mut dyn FnMut(StreamEvent) -> bool,
+    ) {
+        Engine::stream(self, sql, params, batch_rows, emit);
+    }
+    fn serve_load(
+        &mut self,
+        spec: LoadSpec,
+        rx: mpsc::Receiver<LoadMsg>,
+        ready: oneshot::Sender<Result<(), CoreError>>,
+    ) {
+        crate::load::serve_embedded_load(self, spec, rx, ready);
+    }
+    fn sqlite(&mut self) -> Option<&mut Engine> {
+        Some(self)
+    }
+    fn list_databases(&self) -> Result<Vec<DatabaseInfo>, CoreError> {
+        Ok(Engine::list_databases(self))
+    }
+    fn list_schemas(&self) -> Result<Vec<SchemaInfo>, CoreError> {
+        Engine::list_schemas(self)
+    }
+    fn list_relations(&self, schema: &str) -> Result<Vec<RelationInfo>, CoreError> {
+        Engine::list_relations(self, schema)
+    }
+    /// SQLite keeps no row estimates (`sqlite_stat1` only after ANALYZE, and per index).
+    fn estimate_rows(&self, _schema: &str, _table: &str) -> Result<Option<i64>, CoreError> {
+        Ok(None)
+    }
+    fn table_columns(&self, schema: &str, table: &str) -> Result<Vec<TableColumn>, CoreError> {
+        Engine::table_columns(self, schema, table)
+    }
+    fn describe(&self, schema: &str, table: &str) -> Result<TableDescription, CoreError> {
+        Engine::describe(self, schema, table)
+    }
+    fn ddl(&self, schema: &str, table: &str) -> Result<String, CoreError> {
+        Engine::ddl(self, schema, table)
+    }
+    fn schema_fingerprint(&self, schema: &str) -> Result<String, CoreError> {
+        Engine::schema_fingerprint(self, schema)
+    }
+    fn introspect_schema(
+        &self,
+        schema: &str,
+        level: Level,
+        now: u64,
+    ) -> Result<SchemaModel, CoreError> {
+        Engine::introspect_schema(self, schema, level, now)
+    }
+    fn relation_stats(&self, schema: &str, name: &str) -> Result<RelationStats, CoreError> {
+        Engine::relation_stats(self, schema, name)
+    }
 }

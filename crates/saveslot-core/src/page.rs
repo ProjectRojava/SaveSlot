@@ -115,9 +115,10 @@ fn order_by_sql(dialect: &dyn Dialect, order: &[(String, Dir)]) -> Result<String
         .map(|(c, dir)| {
             dialect.quote_ident(c).map(|qc| {
                 format!(
-                    "{}.{qc} {}",
+                    "{}.{qc} {}{}",
                     dialect.row_alias(),
-                    if *dir == Dir::Asc { "ASC" } else { "DESC" }
+                    if *dir == Dir::Asc { "ASC" } else { "DESC" },
+                    dialect.order_nulls(*dir),
                 )
             })
         })

@@ -355,9 +355,54 @@ impl AsDb for CoreError {
     }
 }
 
-/// The SQLite engine thread's side of a load: the same messages, served with blocking receives.
-pub(crate) fn serve_sqlite_load(
-    engine: &mut saveslot_sqlite::Engine,
+/// What a load needs from an embedded engine.
+pub(crate) trait EmbeddedLoad {
+    fn load_begin(&mut self, spec: &LoadSpec) -> Result<(), CoreError>;
+    fn load_rows(
+        &mut self,
+        target: &LoadTarget,
+        rows: &[Vec<Cell>],
+        stop_at_first: bool,
+    ) -> Result<BatchReport, CoreError>;
+    fn load_commit_and_continue(&mut self) -> Result<(), CoreError>;
+    fn load_finish(&mut self, finish_sql: &[String]) -> Result<(), CoreError>;
+    fn load_abort(&mut self);
+}
+
+/// Each embedded engine has these as its own methods.
+macro_rules! embedded_load {
+    ($engine:ty) => {
+        impl EmbeddedLoad for $engine {
+            fn load_begin(&mut self, spec: &LoadSpec) -> Result<(), CoreError> {
+                <$engine>::load_begin(self, spec)
+            }
+            fn load_rows(
+                &mut self,
+                target: &LoadTarget,
+                rows: &[Vec<Cell>],
+                stop_at_first: bool,
+            ) -> Result<BatchReport, CoreError> {
+                <$engine>::load_rows(self, target, rows, stop_at_first)
+            }
+            fn load_commit_and_continue(&mut self) -> Result<(), CoreError> {
+                <$engine>::load_commit_and_continue(self)
+            }
+            fn load_finish(&mut self, finish_sql: &[String]) -> Result<(), CoreError> {
+                <$engine>::load_finish(self, finish_sql)
+            }
+            fn load_abort(&mut self) {
+                <$engine>::load_abort(self)
+            }
+        }
+    };
+}
+embedded_load!(saveslot_sqlite::Engine);
+#[cfg(feature = "duckdb")]
+embedded_load!(saveslot_duckdb::Engine);
+
+/// An embedded engine thread's side of a load: the same messages, served with blocking receives.
+pub(crate) fn serve_embedded_load(
+    engine: &mut impl EmbeddedLoad,
     spec: LoadSpec,
     mut rx: mpsc::Receiver<LoadMsg>,
     ready: oneshot::Sender<Result<(), CoreError>>,

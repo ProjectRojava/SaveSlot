@@ -1,0 +1,12 @@
+# Throwaway spike for ADR-109 (DuckDB engine, S27 and S28); not part of the workspace.
+[package]
+name = "saveslot-spike-duckdb"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[workspace]
+
+[dependencies]
+duckdb = { version = "=1.20001.0", default-features = false, features = ["bundled", "json", "parquet", "bundled-icu"] }

@@ -2,7 +2,7 @@
 //! (Phase 14h), with rows in place: the statements run, the values survive, and nothing is left to
 //! change. The random pairs of `ddl_property` have no rows.
 
-use saveslot_conformance::{MYSQL_FAMILY, Target, block_on, exec, ok, targets};
+use saveslot_conformance::{DUCKDB_DDL, MYSQL_FAMILY, Target, block_on, exec, ok, targets};
 use saveslot_core::{EngineKind, SchemaStatement};
 use saveslot_model::{DatabaseModel, Level};
 use saveslot_pg::SessionHandle;
@@ -88,6 +88,13 @@ fn servers() -> impl Iterator<Item = Target> {
     targets()
         .into_iter()
         .filter(|t| t.engine != EngineKind::Sqlite && !MYSQL_FAMILY.contains(&t.engine))
+        .filter(|t| {
+            let duckdb = t.engine == EngineKind::DuckDb;
+            if duckdb {
+                eprintln!("SKIP DuckDB: {DUCKDB_DDL}");
+            }
+            !duckdb
+        })
 }
 
 fn mysql() -> impl Iterator<Item = Target> {
