@@ -417,7 +417,15 @@ fn render(to: EngineKind, c: &Canon) -> (String, bool) {
             Canon::Geometry => approx("blob"),
             _ => approx("text"),
         },
-        EngineKind::Postgres | EngineKind::Cockroach | EngineKind::DuckDb => {
+        // DuckDB takes PostgreSQL's names, except where they mean something else or nothing.
+        EngineKind::DuckDb => match c {
+            Canon::Numeric(None) => approx(crate::duckdb::NEW_NUMBER_TYPE),
+            Canon::Json | Canon::Jsonb => approx("JSON"),
+            Canon::Inet | Canon::Cidr => approx("varchar"),
+            Canon::Array(e) => (format!("{}[]", render(to, e).0), false),
+            other => render(EngineKind::Postgres, other),
+        },
+        EngineKind::Postgres | EngineKind::Cockroach => {
             let crdb = to == EngineKind::Cockroach;
             match c {
                 Canon::Bool => exact(if crdb { "bool" } else { "boolean" }),
@@ -654,6 +662,18 @@ mod tests {
 
     /// The table in `docs/type-mapping.md` is this test's snapshot. To update it after changing
     /// the mapping, run the test with `SAVESLOT_BLESS=1`.
+    #[test]
+    fn a_copy_into_duckdb_names_no_type_that_would_change_values() {
+        use EngineKind::{DuckDb, Postgres};
+        // A bare `numeric` is DECIMAL(18,3) there.
+        assert_eq!(map_type(Postgres, DuckDb, "numeric").name, "DECIMAL(38,10)");
+        assert_eq!(
+            map_type(Postgres, DuckDb, "numeric(12,4)").name,
+            "numeric(12,4)"
+        );
+        assert_eq!(map_type(Postgres, DuckDb, "jsonb").name, "JSON");
+    }
+
     #[test]
     fn the_documented_mapping_table_matches_the_code() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/type-mapping.md");

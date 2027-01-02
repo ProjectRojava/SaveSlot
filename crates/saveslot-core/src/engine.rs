@@ -93,7 +93,8 @@ impl EngineKind {
             | C::STATEMENT_STATS
             | C::RETYPE_INDEXED_COLUMN
             | C::MAINTENANCE
-            | C::RUNS_STATEMENTS;
+            | C::RUNS_STATEMENTS
+            | C::COLUMN_ORIGINS;
         let mysql_family = C::NETWORK
             | C::LOCAL_SOCKET
             | C::MY_CNF_FILE
@@ -122,7 +123,8 @@ impl EngineKind {
             | C::ACCOUNTS_WITH_HOSTS
             | C::RETYPE_INDEXED_COLUMN
             | C::MAINTENANCE
-            | C::RUNS_STATEMENTS;
+            | C::RUNS_STATEMENTS
+            | C::COLUMN_ORIGINS;
         match self {
             EngineKind::Postgres => {
                 pg_wire
@@ -178,6 +180,7 @@ impl EngineKind {
                     | C::RETYPE_INDEXED_COLUMN
                     | C::MAINTENANCE
                     | C::RUNS_STATEMENTS
+                    | C::COLUMN_ORIGINS
             }
             // A server's databases appear as schemas under one database node (ADR-083). Flags are
             // added by the subphase that builds the feature, so nothing is offered that is missing.
@@ -363,6 +366,9 @@ impl Capabilities {
     pub const ROW_ERRORS_KEEP_TRANSACTION: Self = Self(1 << 64);
     /// The database can also be held in memory, with no file.
     pub const IN_MEMORY: Self = Self(1 << 65);
+    /// A result says which table column each of its columns comes from, which editing a query's
+    /// rows needs (ADR-044).
+    pub const COLUMN_ORIGINS: Self = Self(1 << 66);
 
     /// What a folder of DDL files read in `dialect` offers: its structure and nothing more.
     pub const fn ddl_folder(dialect: EngineKind) -> Self {

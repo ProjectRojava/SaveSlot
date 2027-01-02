@@ -510,6 +510,14 @@ impl Inferred {
                 _ => "TEXT",
             };
         }
+        if engine == EngineKind::DuckDb {
+            // A bare `numeric` is DECIMAL(18,3) there, and there is no `jsonb`.
+            match self {
+                Numeric => return crate::duckdb::NEW_NUMBER_TYPE,
+                Json => return "JSON",
+                _ => {}
+            }
+        }
         match self {
             Bool => "boolean",
             Integer => "integer",
@@ -910,6 +918,10 @@ mod tests {
         assert_eq!(Inferred::Unknown.type_name(EngineKind::Postgres), "text");
         // Declared BOOLEAN, so the insert stores 1 and 0 rather than the text of the file.
         assert_eq!(Inferred::Bool.type_name(EngineKind::Sqlite), "BOOLEAN");
+        // DuckDB reads a bare `numeric` as three decimals, and has no `jsonb`.
+        let duck = |i: Inferred| i.type_name(EngineKind::DuckDb);
+        assert_eq!(duck(Inferred::Numeric), "DECIMAL(38,10)");
+        assert_eq!(duck(Inferred::Json), "JSON");
     }
 
     #[test]

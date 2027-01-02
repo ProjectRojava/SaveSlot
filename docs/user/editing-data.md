@@ -5,7 +5,7 @@ Open a table's **Data** tab. If the table can be edited, a toolbar shows **Row**
 
 ## Making changes
 - **Edit a cell:** double-click, press Enter / F2, or just start typing. Enter commits, Tab / Shift+Tab commit and move, Esc cancels. Clicking somewhere else in SaveSlot commits too; switching to another app leaves the editor open. Enter without a change changes nothing. While you edit, the status bar names the column and its type and lists these keys.
-- **Value editor:** Shift+Enter on a cell opens it in the value editor; in the cell editor, Shift+Enter or the expand button carries what you typed there. Enter opens it straight away for JSON, XML, binary and enum columns and for long or multi-line values. Nothing is stored until you press **Save** (see [Value editors](#value-editors)).
+- **Value editor:** Shift+Enter on a cell opens it in the value editor; in the cell editor, Shift+Enter or the expand button carries what you typed there. Enter opens it straight away for JSON, XML, binary and enum columns, for DuckDB lists, structs and maps, and for long or multi-line values. Nothing is stored until you press **Save** (see [Value editors](#value-editors)).
 - **NULL / DEFAULT:** right-click the cell (Ctrl+Shift+N sets NULL). A NULL cell opens with *NULL* as a grey placeholder; Enter without typing keeps the NULL. Otherwise an empty editor means an empty string, not NULL (to store an empty string in a NULL cell, use the value editor). DEFAULT is available on new rows.
 - **Booleans:** Space or Enter cycles true → false → NULL; Shift+Enter offers the three as buttons.
 - **Insert / delete:** Ctrl+Insert adds a row at the top; Ctrl+Delete marks the selected rows for deletion (strike-through; again un-marks them). Right-click → Revert cell / Revert row undoes a change in the selected cells or rows.
@@ -40,6 +40,7 @@ The value editor suits the column's type. Every editor has **Set NULL**, **Cance
 - **Dates and timestamps:** pick a day in the calendar to replace the date part; the time and time zone you typed are kept. You can also type the value.
 - **Enums:** a list of the type's values in their declared order. The list is read when the table opens; reopen the tab to see values added since.
 - **Booleans:** true, false or NULL.
+- **DuckDB lists, arrays, structs and maps:** type the value as DuckDB writes it, such as `[1, 2]` or `{'a': 1}`. **Save** asks DuckDB to read it first; if it cannot, the editor stays open with DuckDB's reason. DuckDB fills a missing struct field with NULL and converts what it can (`1.5` in a list of integers becomes `2`). Pasted and filled values are not checked until you apply.
 - **MySQL and MariaDB `ENUM`:** a list of the labels, read from the column's type. **`SET`:** one button per label, written as `a,b` in declared order. **`BIT(n)`:** type a whole number or a bit string like `b'101'`; a value that does not fit in `n` bits is refused. See [MySQL and MariaDB](mysql-mariadb.md#value-editors).
 
 The editors help you write the value; the server still checks it when you apply. A value it rejects stops the apply and names the cell.
@@ -61,7 +62,7 @@ Sorting, filtering, refreshing, closing the tab, disconnecting or quitting with 
 The rows of a query in a console can be edited too, when each result row is one row of one table: for example `SELECT id, email FROM users WHERE created_at > now() - interval '1 day'`. After a run, a line above each result says whether it can be edited.
 
 - **Editable** results name the table and its key. Double-click a cell (or right-click → **Edit cell…**) to change it in the value editor; right-click also offers **Set NULL**, **Revert** and **Delete row / restore row**. Columns that are expressions (`upper(name)`, `price * 2`) and a column shown a second time are read-only. New rows are added in the table's own Data tab.
-- **Read-only** results say why: the query joins tables, groups rows (`GROUP BY`, `HAVING`, `DISTINCT`, aggregates), combines results (`UNION`, `INTERSECT`, `EXCEPT`), reads from a subquery, `WITH` query, function or `VALUES`, the table has no primary or unique key, or the result leaves out a key column (add it to the `SELECT` list). Results on read-only connections are never editable.
+- **Read-only** results say why: the query joins tables, groups rows (`GROUP BY`, `HAVING`, `DISTINCT`, aggregates), combines results (`UNION`, `INTERSECT`, `EXCEPT`), reads from a subquery, `WITH` query, function or `VALUES`, the table has no primary or unique key, or the result leaves out a key column (add it to the `SELECT` list). Results on read-only connections are never editable. On DuckDB every query result is read-only, because DuckDB does not say which table a column comes from; edit the rows in the table's Data tab.
 
 Changes are pending until you press **Review and apply…** in that line; **Discard** drops them. Applying works exactly as in a table: the same review dialog and SQL, one transaction, the same checks that each row still has the values you saw. Afterwards the query runs again so the result shows what is stored now.
 

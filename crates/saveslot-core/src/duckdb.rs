@@ -637,8 +637,54 @@ const TYPES: &[&str] = &[
 
 /// A bare `BLOB`, whose text is `\x` hex as on the other engines. Inside a list or struct it keeps
 /// DuckDB's own text, which reads back as well.
+/// The type of a number column SaveSlot creates: a bare `numeric` is DECIMAL(18,3) in DuckDB.
+pub const NEW_NUMBER_TYPE: &str = "DECIMAL(38,10)";
+
+/// Whether [`NEW_NUMBER_TYPE`] would round the number `text`: it has more than ten decimals.
+/// `false` for text that is not a number, which DuckDB refuses by itself.
+pub fn rounds_new_number(text: &str) -> bool {
+    let t = text.trim().trim_start_matches(['-', '+']);
+    let (mantissa, exponent) = match t.split_once(['e', 'E']) {
+        Some((m, e)) => (m, e.parse::<i64>().unwrap_or(0)),
+        None => (t, 0),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit() || b == b'_');
+    if !digits(whole) || !digits(fraction) {
+        return false;
+    }
+    // Where the last digit that is not zero stands, counted right of the point.
+    let all: Vec<u8> = whole
+        .bytes()
+        .chain(fraction.bytes())
+        .filter(|b| *b != b'_')
+        .collect();
+    let Some(last) = all.iter().rposition(|b| *b != b'0') else {
+        return false;
+    };
+    let point = i64::try_from(whole.bytes().filter(|b| *b != b'_').count()).unwrap_or(i64::MAX);
+    let last = i64::try_from(last).unwrap_or(i64::MAX);
+    (last - point + 1).saturating_sub(exponent) > 10
+}
+
+/// DuckDB's names for its one binary type. A load or a copy may use any of them.
 fn is_blob(type_name: &str) -> bool {
-    type_name.trim().eq_ignore_ascii_case("blob")
+    ["blob", "bytea", "binary", "varbinary"]
+        .iter()
+        .any(|name| type_name.trim().eq_ignore_ascii_case(name))
+}
+
+/// The value of the text `expr` in a column of `type_name`: what an edit and a load write. DuckDB
+/// casts the text itself, except that `\x` hex is a blob's bytes, as SaveSlot shows them.
+pub fn cast_text(expr: &str, type_name: &str) -> String {
+    if is_blob(type_name) {
+        format!(
+            "CASE WHEN starts_with({expr}::VARCHAR, '\\x') THEN unhex(substr({expr}::VARCHAR, 3)) \
+             ELSE encode({expr}::VARCHAR) END"
+        )
+    } else {
+        format!("{expr}::VARCHAR::{type_name}")
+    }
 }
 
 /// Whether a type, as DuckDB spells it, is or contains a `UNION` or `VARIANT`. Quoted parts are
@@ -709,14 +755,7 @@ impl Dialect for DuckDbDialect {
         format!("{expr}::VARCHAR")
     }
     fn typed_param(&self, n: usize, type_name: &str) -> String {
-        if is_blob(type_name) {
-            format!(
-                "CASE WHEN starts_with(${n}::VARCHAR, '\\x') THEN unhex(substr(${n}::VARCHAR, 3)) \
-                 ELSE encode(${n}::VARCHAR) END"
-            )
-        } else {
-            format!("${n}::VARCHAR::{type_name}")
-        }
+        cast_text(&format!("${n}"), type_name)
     }
     fn text_param(&self, n: usize) -> String {
         format!("${n}::VARCHAR")
@@ -771,6 +810,14 @@ impl Dialect for DuckDbDialect {
             Dir::Asc => " NULLS LAST",
             Dir::Desc => " NULLS FIRST",
         }
+    }
+    /// Lists, arrays, structs and maps are typed as DuckDB writes them, which is easy to get
+    /// wrong: the check is the very cast that applies the value.
+    fn cast_check_sql(&self, type_name: &str) -> Option<String> {
+        let nested = type_name.ends_with(']')
+            || type_name.starts_with("STRUCT(")
+            || type_name.starts_with("MAP(");
+        nested.then(|| format!("SELECT {}", self.typed_param(1, type_name)))
     }
     fn read_only_type(&self, type_name: &str) -> Option<&'static str> {
         keeps_no_type(type_name).then_some("DuckDB's text for it does not keep each value's type")
@@ -883,6 +930,31 @@ mod tests {
     }
 
     #[test]
+    fn a_nested_duckdb_value_is_checked_with_the_cast_that_applies_it() {
+        let d = duck();
+        for t in [
+            "INTEGER[]",
+            "VARCHAR[3]",
+            "STRUCT(a INTEGER)",
+            "STRUCT(a INTEGER)[]",
+            "MAP(VARCHAR, INTEGER)",
+        ] {
+            assert_eq!(
+                d.cast_check_sql(t),
+                Some(format!("SELECT $1::VARCHAR::{t}")),
+                "{t}"
+            );
+        }
+        for t in ["INTEGER", "VARCHAR", "DECIMAL(4,1)", "ENUM('[a]')", "BLOB"] {
+            assert_eq!(d.cast_check_sql(t), None, "{t}");
+        }
+        assert_eq!(
+            dialect_for(EngineKind::Postgres).cast_check_sql("integer[]"),
+            None
+        );
+    }
+
+    #[test]
     fn a_duckdb_union_or_variant_column_is_read_only_at_any_depth() {
         let d = duck();
         for t in [
@@ -917,6 +989,34 @@ mod tests {
         let lit = |v| sql_literal(duck(), TypeClass::Bytea, Some(v));
         assert_eq!(lit("\\x00ff"), "unhex('00ff')");
         assert_eq!(lit("plain"), "'plain'");
+    }
+
+    #[test]
+    fn only_numbers_with_more_than_ten_decimals_would_be_rounded() {
+        for kept in [
+            "0",
+            "-12.5",
+            "1.0000000000",
+            "1.50000000000000",
+            "0.0123456789",
+            "1e-10",
+            "0.000000000001e3",
+            "100",
+            "0.0000000000000",
+            "abc",
+            "",
+            "nan",
+        ] {
+            assert!(!super::rounds_new_number(kept), "{kept}");
+        }
+        for rounded in [
+            "0.12345678901",
+            "-1.00000000001",
+            "1e-11",
+            " +.00000000001 ",
+        ] {
+            assert!(super::rounds_new_number(rounded), "{rounded}");
+        }
     }
 
     #[test]

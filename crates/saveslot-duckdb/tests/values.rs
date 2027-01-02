@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{check, memory, names, refusal, rows, run, text};
+use common::{EVERY_TYPE, check, memory, names, refusal, rows, run, text};
 use saveslot_core::{Cell, ExecOptions, StatementOutcome, StreamEvent};
 use saveslot_duckdb::Engine;
 
@@ -17,53 +17,7 @@ fn quoted(value: &str) -> String {
 #[test]
 fn every_type_reads_as_text_and_casts_back_to_the_same_value() {
     let mut engine = engine();
-    for (ty, value) in [
-        ("BOOLEAN", "true"),
-        ("TINYINT", "-128"),
-        ("UTINYINT", "255"),
-        ("SMALLINT", "-32768"),
-        ("USMALLINT", "65535"),
-        ("INTEGER", "-2147483648"),
-        ("UINTEGER", "4294967295"),
-        ("BIGINT", "-9223372036854775808"),
-        ("UBIGINT", "18446744073709551615"),
-        ("HUGEINT", "-170141183460469231731687303715884105728"),
-        ("UHUGEINT", "340282366920938463463374607431768211455"),
-        ("BIGNUM", "-123456789012345678901234567890123456789012345"),
-        ("DECIMAL(38,10)", "1234567890123456789012345678.0123456789"),
-        ("FLOAT", "3.4028235e38"),
-        ("DOUBLE", "-0.0"),
-        ("DOUBLE", "nan"),
-        ("DOUBLE", "-inf"),
-        ("DATE", "infinity"),
-        ("DATE", "0044-03-15 (BC)"),
-        ("TIME", "23:59:59.999999"),
-        ("TIME_NS", "12:34:56.123456789"),
-        ("TIMETZ", "12:34:56+05:30"),
-        ("TIMESTAMP", "2026-01-31 12:34:56.123456"),
-        ("TIMESTAMP", "-infinity"),
-        ("TIMESTAMP_S", "2026-01-31 12:34:56"),
-        ("TIMESTAMP_MS", "2026-01-31 12:34:56.123"),
-        ("TIMESTAMP_NS", "2026-01-31 12:34:56.123456789"),
-        ("TIMESTAMPTZ", "2026-01-31 12:34:56.123456+00"),
-        ("INTERVAL", "-1 year 2 months -3 days 04:05:06.789"),
-        ("ENUM('a', 'it''s')", "it's"),
-        ("BIT", "010101"),
-        ("UUID", "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"),
-        ("JSON", r#"{"a": [1, null]}"#),
-        ("VARCHAR", "a'b\"c\\d\ne\u{e9}"),
-        ("VARCHAR[]", r#"['a', 'it\'s', NULL, 'NULL', '', '{,}']"#),
-        ("VARCHAR[2]", "[a, b]"),
-        ("DOUBLE[]", "[nan, -inf, 1.5]"),
-        (
-            "STRUCT(a VARCHAR, \"b c\" INTEGER[])",
-            "{'a': 'x, y', 'b c': [1, NULL]}",
-        ),
-        ("MAP(VARCHAR, VARCHAR)", "{'k=1'=v, '}'=''}"),
-        ("BLOB[]", r"['\x00\xFFab']"),
-        ("GEOMETRY", "POINT (1 2)"),
-        ("UNION(n INTEGER, s VARCHAR)", "x, y"),
-    ] {
+    for &(ty, value) in EVERY_TYPE {
         let original = format!("{}::{ty}", quoted(value));
         let result = rows(&mut engine, &format!("SELECT {original} AS x"));
         let [ref row] = text(&result)[..] else {
@@ -385,4 +339,22 @@ fn generated_floats_dates_and_times_that_saveslot_writes_itself_are_written_the_
         .take(20)
         .collect();
     assert!(differing.is_empty(), "{}", differing.join("\n"));
+}
+
+#[test]
+fn a_mistyped_nested_value_is_refused_by_its_check_with_a_reason() {
+    let mut engine = engine();
+    let duck = saveslot_core::dialect_for(saveslot_core::EngineKind::DuckDb);
+    for (ty, good, bad, reason) in [
+        ("INTEGER[]", "[1, 2]", "[1, 'x']", "'x'"),
+        ("INTEGER[2]", "[1, 2]", "[1, 2, 3]", "size"),
+        ("STRUCT(a INTEGER)", "{'a': 1}", "{'zz': 1}", "STRUCT"),
+        ("MAP(VARCHAR, INTEGER)", "{a=1}", "{a=1, a=2}", "unique"),
+    ] {
+        let sql = duck.cast_check_sql(ty).unwrap();
+        engine.query_params(&sql, &[good.to_owned()]).unwrap();
+        let refused = engine.query_params(&sql, &[bad.to_owned()]);
+        let message = refused.expect_err(ty).to_string();
+        assert!(message.contains(reason), "{ty}: {message}");
+    }
 }

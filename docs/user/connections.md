@@ -87,7 +87,7 @@ A DuckDB file can be written by one program at a time. If another program has it
 
 You can edit the rows of a table that has a primary key, or a unique column that cannot be NULL. SaveSlot never downloads DuckDB extensions, so statements that need one that is not built in fail.
 
-DuckDB support is new: designing tables, comparing schemas, importing data and explaining queries are not there yet.
+DuckDB support is new: designing tables, comparing schemas and explaining queries are not there yet.
 
 ## DDL folders
 

@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::time::Instant;
 
-use saveslot_conformance::{DUCKDB_LOADS, Target, block_on, exec, ok, targets, targets_skipping};
+use saveslot_conformance::{Target, block_on, exec, ok, targets};
+use saveslot_core::StatementOutcome;
 use saveslot_core::test_data::{fk_order, plan_table};
-use saveslot_core::{EngineKind, StatementOutcome};
 use saveslot_transfer::Control;
 use saveslot_transfer::generate::{GenerateJob, generate, preview, with_referenced_tables};
 
@@ -164,7 +164,7 @@ fn check(t: &Target, rows: i64) {
 #[test]
 fn generated_rows_satisfy_every_constraint_on_every_engine() {
     let _fixture = lock();
-    for t in targets_skipping(&[EngineKind::DuckDb], DUCKDB_LOADS) {
+    for t in targets() {
         setup(&t);
         // The preview is the start of what is loaded: same seed, same first rows.
         let s = t.connect();
@@ -236,7 +236,7 @@ fn a_table_whose_parent_is_empty_is_refused_and_nothing_is_kept() {
 #[test]
 fn referenced_tables_are_filled_first() {
     let _fixture = lock();
-    for t in targets_skipping(&[EngineKind::DuckDb], DUCKDB_LOADS) {
+    for t in targets() {
         setup(&t);
         let s = t.connect();
         let desc = block_on(s.describe_table(t.database(), t.schema(), "phase13j_items")).unwrap();

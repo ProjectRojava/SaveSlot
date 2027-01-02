@@ -164,7 +164,7 @@ impl EmbeddedEngine for Engine {
         rx: mpsc::Receiver<LoadMsg>,
         ready: oneshot::Sender<Result<(), CoreError>>,
     ) {
-        crate::load::serve_sqlite_load(self, spec, rx, ready);
+        crate::load::serve_embedded_load(self, spec, rx, ready);
     }
     fn sqlite(&mut self) -> Option<&mut Engine> {
         Some(self)

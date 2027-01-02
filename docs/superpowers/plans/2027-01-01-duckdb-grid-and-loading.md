@@ -95,11 +95,11 @@ Categories, by the whole type name; everything not listed is `Other`, nested typ
 - Produces: `Dialect::cast_check_sql(&self, type_name: &str) -> Option<String>`: `SELECT CAST($1 AS <type>)` for a DuckDB `LIST`, `ARRAY`, `STRUCT` or `MAP` type, `None` otherwise.
 - Consumes: Task 1's `editor_kind(engine, …)`.
 
-- [ ] **Step 1: Failing tests:** a nested type opens `EditorKind::Nested`; saving `[1, 'x']` into an `INTEGER[]` cell keeps the dialog open with DuckDB's message and adds no pending change; saving `[1, 2]` adds one; `NULL` needs no check.
-- [ ] **Step 2: Run them and watch them fail.**
-- [ ] **Step 3: Implement.** The editor runs the check through `SessionHandle::query_params` before it calls `on_save`. Inline editing of a nested cell goes to the dialog, so that nothing skips the check.
-- [ ] **Step 4: Run them and watch them pass**, then the full checks and the `CHANGELOG.md` line.
-- [ ] **Step 5: Commit** `feat(app): edit DuckDB nested values`
+- [x] **Step 1: Failing tests:** a nested type opens `EditorKind::Nested`; saving `[1, 'x']` into an `INTEGER[]` cell keeps the dialog open with DuckDB's message and adds no pending change; saving `[1, 2]` adds one; `NULL` needs no check.
+- [x] **Step 2: Run them and watch them fail.**
+- [x] **Step 3: Implement.** The editor runs the check through `SessionHandle::query_params` before it calls `on_save`. Inline editing of a nested cell goes to the dialog, so that nothing skips the check.
+- [x] **Step 4: Run them and watch them pass**, then the full checks and the `CHANGELOG.md` line.
+- [x] **Step 5: Commit** `feat(app): edit DuckDB nested values`
 
 ### Task 3: Why a query result is read-only
 
@@ -111,11 +111,11 @@ Categories, by the whole type name; everything not listed is `Other`, nested typ
 **Interfaces:**
 - Produces: `Capabilities::COLUMN_ORIGINS` (every engine but DuckDB); `NotEditable::OriginsUnknown`.
 
-- [ ] **Step 1: Failing tests:** on DuckDB a single-table `SELECT` gives `OriginsUnknown`; a join still gives `Join`.
-- [ ] **Step 2: Run them and watch them fail.**
-- [ ] **Step 3: Implement.** Copy: "DuckDB does not say which table a result column comes from. Edit the rows in the table's data view."
-- [ ] **Step 4: Run them and watch them pass**, then the full checks and the `CHANGELOG.md` line.
-- [ ] **Step 5: Commit** `fix(app): say why a DuckDB result is read-only`
+- [x] **Step 1: Failing tests:** on DuckDB a single-table `SELECT` gives `OriginsUnknown`; a join still gives `Join`.
+- [x] **Step 2: Run them and watch them fail.**
+- [x] **Step 3: Implement.** Copy: "DuckDB does not say which table a result column comes from. Edit the rows in the table's data view."
+- [x] **Step 4: Run them and watch them pass**, then the full checks and the `CHANGELOG.md` line.
+- [x] **Step 5: Commit** `fix(app): say why a DuckDB result is read-only`
 
 ### Task 4: Loading rows
 
@@ -127,12 +127,18 @@ Categories, by the whole type name; everything not listed is `Other`, nested typ
 **Interfaces:**
 - Produces: `saveslot_duckdb::Engine::load_rows(&mut self, spec, rows) -> Result<(), CoreError>`, shaped like `saveslot_sqlite`'s.
 
-- [ ] **Step 1: Probe** whether the appender casts text into every column type, nested ones included. If it does not, append into a temporary `VARCHAR` table and `INSERT … SELECT CAST(…)` in one transaction. Record which in this plan.
-- [ ] **Step 2: Failing tests:** rows of every type from `values.rs` load and read back equal; a bad value names its row and column and leaves the table unchanged; a read-only session refuses before writing; "skip bad rows" is refused with its reason, as there are no savepoints.
-- [ ] **Step 3: Run them and watch them fail.**
-- [ ] **Step 4: Implement** the engine's load and `serve_load`, and remove the `DUCKDB_LOADS` skip, naming any test that stays skipped and why.
-- [ ] **Step 5: Run** the full checks; in a real window, import a CSV into a DuckDB table. Add the `CHANGELOG.md` line.
-- [ ] **Step 6: Commit** `feat(duckdb): load rows with the appender`
+- [x] **Step 1: Probe** whether the appender casts text into every column type, nested ones included. If it does not, append into a temporary `VARCHAR` table and `INSERT … SELECT CAST(…)` in one transaction. Record which in this plan.
+**Probe result:** the appender casts text into nested types, `BLOB`, `BOOLEAN` and `BIT`, but not into `INTERVAL` ("Unimplemented type for cast"). So batches go through a temporary `VARCHAR` table and `INSERT … SELECT`. After a failed statement DuckDB aborts the transaction, and `COMMIT` then reports success and saves nothing.
+
+**Done differently:** no `LoadPath::Appender` and no change to `engine.rs`: the DuckDB engine does its own loading and nothing would read the variant. `load_rows` has SQLite's signature (target, rows, stop at the first) and returns a `BatchReport`. The `saveslot-transfer` tests also skipped DuckDB and no longer do; only their skip-a-row parts stay off it.
+
+- [x] **Step 2: Failing tests:** rows of every type from `values.rs` load and read back equal; a bad value names its row and column and leaves the table unchanged; a read-only session refuses before writing; "skip bad rows" is refused with its reason, as there are no savepoints.
+- [x] **Step 3: Run them and watch them fail.**
+- [x] **Step 4: Implement** the engine's load and `serve_load`, and remove the `DUCKDB_LOADS` skip, naming any test that stays skipped and why.
+**Step 5:** a CSV was imported in a real window into a new DuckDB table. With "skip bad rows" chosen the load is refused; the window showed the refusal naming an option that does not exist, now fixed.
+
+- [x] **Step 5: Run** the full checks; in a real window, import a CSV into a DuckDB table. Add the `CHANGELOG.md` line.
+- [x] **Step 6: Commit** `feat(duckdb): load rows with the appender`
 
 ### Task 5: Parquet from Arrow batches
 

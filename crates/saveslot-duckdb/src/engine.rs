@@ -24,6 +24,10 @@ pub struct Engine {
     info: ServerInfo,
     /// Started for the first statement that has a timeout.
     deadline: Option<Deadline>,
+    /// The NOT NULL columns of the table being loaded, to name the row that broke one.
+    pub(crate) load_required: Vec<String>,
+    /// Whether the load in progress creates the table it writes to.
+    pub(crate) load_creates: bool,
     /// How many catalog queries were asked, for the test that holds a schema read to a few.
     #[cfg(test)]
     pub(crate) catalog_queries: std::cell::Cell<usize>,
@@ -58,6 +62,8 @@ impl Engine {
             lease,
             info,
             deadline: None,
+            load_required: Vec::new(),
+            load_creates: false,
             #[cfg(test)]
             catalog_queries: std::cell::Cell::new(0),
         };

@@ -74,13 +74,11 @@ impl EmbeddedEngine for Engine {
     }
     fn serve_load(
         &mut self,
-        _spec: LoadSpec,
-        _rx: mpsc::Receiver<LoadMsg>,
+        spec: LoadSpec,
+        rx: mpsc::Receiver<LoadMsg>,
         ready: oneshot::Sender<Result<(), CoreError>>,
     ) {
-        let _ = ready.send(Err(CoreError::Invalid(
-            "Importing into DuckDB is not available yet".into(),
-        )));
+        crate::load::serve_embedded_load(self, spec, rx, ready);
     }
     fn list_databases(&self) -> Result<Vec<DatabaseInfo>, CoreError> {
         Engine::list_databases(self)

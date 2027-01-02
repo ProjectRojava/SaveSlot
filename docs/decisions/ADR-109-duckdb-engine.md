@@ -26,6 +26,8 @@ DuckDB is embedded, like SQLite, so ADR-018 is the model. The spike found four p
 7. Values travel as text (ADR-003), and **DuckDB makes the text**. `DESCRIBE` names a query's columns without running it, then every column is asked for as `VARCHAR` by position, which keeps equal names apart. `BLOB` is `\x` hex, as on the other engines. A change with `RETURNING` runs as a named query and is read whole, so that a row limit never stops the change. Statements that cannot be wrapped (`EXPLAIN`, `CALL`, `PRAGMA`, `EXECUTE`, a `WITH` that changes data inside) show simple values that SaveSlot writes as DuckDB does, floats by asking DuckDB, and refuse nested ones before they run.
 8. **Columns whose type contains `UNION` or `VARIANT` are read-only**, with the reason shown. Their text does not say which type a value has, so writing it back would change it.
 
+The value editor asks DuckDB to cast a typed list, array, struct or map, with the same cast that applies it, before it becomes a pending change; cells of those types are edited only there. Pasted and filled values skip the check and are refused at apply, which rolls back. The text is stored as typed, so DuckDB's own conversions (a missing struct field is NULL, `1.5` rounds in an integer list) show after the apply.
+
 ### Transactions and edits
 9. The transaction state comes from `txid_current()`, because the driver's `is_autocommit()` is always true.
 10. After an error, `COMMIT` reports success and saves nothing. SaveSlot runs `ROLLBACK` instead and reports that.
@@ -40,10 +42,18 @@ DuckDB is embedded, like SQLite, so ADR-018 is the model. The spike found four p
 17. **The change detector is a digest of everything the model shows**, because DuckDB keeps no version of its catalog. It leaves out row counts and where a sequence has got to.
 18. A macro's source is rebuilt, without `OR REPLACE` and with a comment: DuckDB does not report default values of parameters.
 
+### Loading
+19. **A batch is appended as text to a temporary table, then inserted with a cast per column**, the cast an edit uses. The appender casts text into most types, nested ones included, but not into `INTERVAL`.
+20. **A load is all or nothing.** There are no savepoints, so "skip bad rows" is refused. After a refusal the batch is staged again in a new transaction to find the first value its column does not take; a constraint is reported with DuckDB's message and no row number.
+21. Setup and finish statements pass the same checks as typed ones, and each commit takes the gate of §15. A new table's `DROP`, `CREATE` and rows are one transaction.
+22. **A new number column is `DECIMAL(38,10)`** (a bare `numeric` is `DECIMAL(18,3)`), and a load that creates its table refuses a value that type would round.
+
 ## Rejected
 
 - **A prebuilt `libduckdb`** (the crate's default): it is downloaded while building, and it is one more file to ship and sign. It would build faster; that was not measured.
 - **`rowid` as identity:** it changes when a list value is updated and when the file is reopened, so an edit could reach another row. Comparing every column as well would help, but it needs a proof that ids are not reused.
+- **Appending straight into the table:** it has no cast for `INTERVAL` and could not give a blob its bytes from `\x` text.
+- **`DOUBLE` or `VARCHAR` for a new number column:** one rounds long numbers, the other loads numbers as text.
 - **Making the text in Rust:** it would have to copy DuckDB's quoting of nested values exactly.
 - **Retrying nothing,** as for SQLite: conflicts are ordinary with two sessions, and the rollback was shown to be clean.
 

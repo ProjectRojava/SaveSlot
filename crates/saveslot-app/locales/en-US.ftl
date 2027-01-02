@@ -500,6 +500,7 @@ result-edit-join = the query joins tables, so a result row is not one table row
 result-edit-grouped = rows are grouped or made distinct (GROUP BY, HAVING or DISTINCT)
 result-edit-set-operation = the query combines results (UNION, INTERSECT or EXCEPT)
 result-edit-derived = the rows do not come straight from a table (a subquery, a WITH query, a function or VALUES)
+result-edit-origins-unknown = DuckDB does not say which table a result column comes from. Edit the rows in the table's data view.
 result-edit-no-table-columns = no column comes from a table
 result-edit-several-tables = the columns come from more than one table
 result-edit-unknown-table = the table the columns come from could not be found

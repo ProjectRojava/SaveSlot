@@ -1,6 +1,6 @@
 # Copying tables between connections
 
-Copy a table, every table of a schema, or a query result into another schema, database or saved connection, including from one kind of database to another (PostgreSQL, CockroachDB, SQLite, MySQL, MariaDB). SaveSlot creates the target table with matching types, or adds to or replaces one that exists. Rows stream from the source into the target, so even very large tables use little memory. You can also copy only the structure.
+Copy a table, every table of a schema, or a query result into another schema, database or saved connection, including from one kind of database to another (PostgreSQL, CockroachDB, SQLite, MySQL, MariaDB, DuckDB). SaveSlot creates the target table with matching types, or adds to or replaces one that exists. Rows stream from the source into the target, so even very large tables use little memory. You can also copy only the structure.
 
 ## Where
 
@@ -28,7 +28,7 @@ The statements are shown before anything runs. On a connection tagged **Producti
 
 ## How it runs
 
-The copy runs in the background, with progress in the status bar and in **Background tasks**, and can be cancelled. It uses two connections, one reading and one writing, so the source is read while the target loads. The target is loaded the way an import is: `COPY` on PostgreSQL, multi-row `INSERT` on CockroachDB, a prepared `INSERT` on SQLite, and `LOAD DATA` or multi-row `INSERT` on MySQL and MariaDB. Everything is one transaction, so a failed or cancelled copy leaves the target as it was.
+The copy runs in the background, with progress in the status bar and in **Background tasks**, and can be cancelled. It uses two connections, one reading and one writing, so the source is read while the target loads. The target is loaded the way an import is: `COPY` on PostgreSQL, multi-row `INSERT` on CockroachDB, a prepared `INSERT` on SQLite, a temporary table on DuckDB, and `LOAD DATA` or multi-row `INSERT` on MySQL and MariaDB. Everything is one transaction, so a failed or cancelled copy leaves the target as it was.
 
 As a guide, on a laptop 10 million rows copied from PostgreSQL into SQLite in about 5 seconds, and from SQLite into CockroachDB in about 40 seconds. Memory use grew by less than 15 MB either way.
 
@@ -38,5 +38,6 @@ As a guide, on a laptop 10 million rows copied from PostgreSQL into SQLite in ab
 - A time with a time zone copied into MySQL or MariaDB is stored in UTC; a `TIMESTAMP` copied out of them is marked as UTC.
 - A long text or binary primary or unique key becomes `varchar(768)` or `varbinary(3072)` on MySQL and MariaDB, the longest they can index, and a long index covers the first 191 characters.
 - Copying a **query result** (not a table) whose columns are times with a zone from PostgreSQL into MariaDB fails those rows. Copy the table, or convert in the query with `AT TIME ZONE 'UTC'`.
+- Into DuckDB, a `numeric` with no precision becomes `DECIMAL(38,10)`. A value with more than ten decimals or 28 digits before the point is refused: type another target type for the column. DuckDB cannot skip bad rows.
 - SQLite stores large integers and decimals as 64-bit numbers, so `numeric` values beyond about 15 significant digits are rounded when copied into or out of SQLite.
 - Only one connection is open per window, so you cannot drag a table onto another connection. Choose the connection in the dialog instead.

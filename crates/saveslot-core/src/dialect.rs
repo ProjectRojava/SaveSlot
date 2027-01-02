@@ -33,6 +33,13 @@ pub trait Dialect: Send + Sync + std::fmt::Debug {
         value
     }
 
+    /// A query that fails, with the engine's reason, when `$1` is not a value of `type_name`: asked
+    /// before such a value becomes a pending change. `None` for types whose editor or server check
+    /// is enough.
+    fn cast_check_sql(&self, _type_name: &str) -> Option<String> {
+        None
+    }
+
     /// `expr` as text, the same text the driver returns for the value (used by the page query and
     /// by optimistic checks, which compare text).
     fn text_expr(&self, expr: &str) -> String;

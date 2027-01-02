@@ -66,9 +66,6 @@ pub fn targets() -> Vec<Target> {
 /// Why the tests that write a schema change as SQL skip DuckDB.
 pub const DUCKDB_DDL: &str = "writing DuckDB's structure as SQL arrives in DuckDB plan 5";
 
-/// Why the tests that load rows skip DuckDB as the database loaded into.
-pub const DUCKDB_LOADS: &str = "loading into DuckDB arrives in DuckDB plan 2";
-
 /// MySQL and MariaDB: for a test whose subject they do not support yet.
 pub const MYSQL_FAMILY: [EngineKind; 2] = [EngineKind::MySql, EngineKind::MariaDb];
 

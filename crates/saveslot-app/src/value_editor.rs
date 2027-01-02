@@ -6,7 +6,8 @@
 //! * binary: hex dump, image preview (PNG, JPEG, GIF, WebP), save to and load from a file;
 //! * one-dimensional arrays: a list of elements to edit, add, remove, reorder or set NULL;
 //! * date and timestamp: a calendar beside the text; enums: a dropdown of the labels; booleans:
-//!   true, false or NULL.
+//!   true, false or NULL;
+//! * DuckDB lists, structs and maps: their text, which DuckDB is asked to read before it is saved.
 //!
 //! Every editor produces cell text (or NULL) handed to the owner's save callback, which puts it in
 //! the change set; the server validates it through its cast when the change is applied.
@@ -28,19 +29,26 @@ use gpui_kit::component::{
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, Image, ImageFormat, InteractiveElement as _,
     IntoElement, ObjectFit, ParentElement as _, PathPromptOptions, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Window, div, img,
-    px,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, Window,
+    div, img, px,
 };
 use saveslot_core::value_edit::{
     EditorKind, ImageKind, XmlError, array_elements, array_literal, bit_decimal, bytes_of,
     bytes_text, image_kind, json_path_at, set_members, set_text, with_date, xml_check, xml_pretty,
 };
-use saveslot_core::{CellInput, format_bytes, hex_dump, json_pretty};
+use saveslot_core::{CellInput, CoreError, format_bytes, hex_dump, json_pretty};
+use saveslot_pg::SessionHandle;
 
 use crate::i18n::t;
 use crate::ui;
 
 pub type SaveFn = Rc<dyn Fn(CellInput, &mut Window, &mut App)>;
+
+/// A query to run with the typed text before it is saved; its error is the reason to refuse it.
+pub struct ValueCheck {
+    pub session: SessionHandle,
+    pub sql: String,
+}
 
 /// Bytes the hex view shows; the rest of a large value is summarised.
 const HEX_LIMIT: usize = 64 * 1024;
@@ -56,6 +64,9 @@ pub struct ValueEditor {
     kind: EditorKind,
     original: Option<String>,
     on_save: SaveFn,
+    check: Option<ValueCheck>,
+    /// The check under way. Closing the dialog drops the editor and, with it, the save.
+    checking: Option<Task<()>>,
     /// The text of text-like kinds (text, JSON, XML, dates).
     text: Entity<EditorState>,
     wrap: bool,
@@ -112,6 +123,8 @@ impl ValueEditor {
             kind: kind.clone(),
             original: value.clone(),
             on_save,
+            check: None,
+            checking: None,
             text,
             wrap,
             stats: (0, 0),
@@ -181,6 +194,12 @@ impl ValueEditor {
             _ => {}
         }
         this
+    }
+
+    /// Refuse to save a value that `check` rejects.
+    pub fn checked_by(mut self, check: Option<ValueCheck>) -> Self {
+        self.check = check;
+        self
     }
 
     fn count(&mut self, cx: &mut Context<Self>) {
@@ -278,6 +297,37 @@ impl ValueEditor {
     fn save(&mut self, input: CellInput, window: &mut Window, cx: &mut Context<Self>) {
         (self.on_save)(input, window, cx);
         window.close_dialog(cx);
+    }
+
+    /// The Save button: what the editor holds, once it is known to be a value of the column.
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let EditorKind::Bit { width } = self.kind {
+            let text = self.text.read(cx).value().to_string();
+            if bit_decimal(&text, width).is_none() {
+                self.say(t!("value-bit-invalid", bits = width.to_string()), true, cx);
+                return;
+            }
+        }
+        let input = self.result(cx);
+        let (Some(check), CellInput::Value(value)) = (&self.check, &input) else {
+            return self.save(input, window, cx);
+        };
+        let (session, sql, value) = (check.session.clone(), check.sql.clone(), value.clone());
+        self.message = None;
+        self.checking = Some(cx.spawn_in(window, async move |this, cx| {
+            let checked = session.query_params(&sql, vec![value]).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.checking = None;
+                match checked {
+                    Err(CoreError::Db(e)) => this.say(e.message, true, cx),
+                    Err(e) => this.say(e.to_string(), true, cx),
+                    // Typed on since Save was pressed: that text has not been checked.
+                    Ok(_) if this.result(cx) != input => cx.notify(),
+                    Ok(_) => this.save(input, window, cx),
+                }
+            });
+        }));
+        cx.notify();
     }
 
     fn say(&mut self, text: impl Into<SharedString>, error: bool, cx: &mut Context<Self>) {
@@ -388,8 +438,7 @@ impl ValueEditor {
 
     #[cfg(test)]
     pub fn save_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = self.result(cx);
-        (self.on_save)(input, window, cx);
+        self.submit(window, cx);
     }
 
     #[cfg(test)]
@@ -406,6 +455,11 @@ impl ValueEditor {
     #[cfg(test)]
     pub fn message_for_test(&self) -> Option<String> {
         self.message.as_ref().map(|(m, _)| m.to_string())
+    }
+
+    #[cfg(test)]
+    pub fn is_checking_for_test(&self) -> bool {
+        self.checking.is_some()
     }
 
     #[cfg(test)]
@@ -804,21 +858,7 @@ impl Render for ValueEditor {
                             .small()
                             .primary()
                             .label(t!("value-save"))
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                if let EditorKind::Bit { width } = this.kind {
-                                    let text = this.text.read(cx).value().to_string();
-                                    if bit_decimal(&text, width).is_none() {
-                                        this.say(
-                                            t!("value-bit-invalid", bits = width.to_string()),
-                                            true,
-                                            cx,
-                                        );
-                                        return;
-                                    }
-                                }
-                                let input = this.result(cx);
-                                this.save(input, w, cx)
-                            })),
+                            .on_click(cx.listener(|this, _, w, cx| this.submit(w, cx))),
                     ),
             )
     }

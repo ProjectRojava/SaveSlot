@@ -35,6 +35,8 @@ pub enum EditorKind {
         width: u32,
     },
     Bool,
+    /// A DuckDB list, struct or map: its text, checked by the engine before it is stored.
+    Nested,
 }
 
 /// The stored value in place of `input` when both spell the same truth value, so that putting a
@@ -72,6 +74,12 @@ pub fn editor_kind(
     // DuckDB, MySQL and MariaDB keep the labels in the column's type, not in a catalog. DuckDB
     // must not get MySQL's reading: its `BIT` is a string of bits, and a backslash in a label is
     // a backslash.
+    if crate::dialect_for(engine)
+        .cast_check_sql(type_name)
+        .is_some()
+    {
+        return EditorKind::Nested;
+    }
     if engine == EngineKind::DuckDb {
         let labels = crate::duckdb::enum_labels(type_name);
         if !labels.is_empty() {
@@ -896,5 +904,17 @@ mod tests {
             kind(EngineKind::DuckDb, r"ENUM('b\c', 'x')"),
             EditorKind::Enum(vec![r"b\c".into(), "x".into()])
         );
+    }
+
+    #[test]
+    fn a_nested_duckdb_type_has_an_editor_of_its_own() {
+        let kind = |engine, ty: &str| {
+            let other = TypeCategory::Scalar(Scalar::Other);
+            editor_kind(engine, TypeClass::Other, other, ty, &[], None)
+        };
+        for t in ["INTEGER[]", "STRUCT(a INTEGER)", "MAP(VARCHAR, INTEGER)"] {
+            assert_eq!(kind(EngineKind::DuckDb, t), EditorKind::Nested, "{t}");
+        }
+        assert_eq!(kind(EngineKind::DuckDb, "VARCHAR"), EditorKind::Text);
     }
 }

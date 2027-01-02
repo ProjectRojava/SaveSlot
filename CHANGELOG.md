@@ -9,6 +9,10 @@ All notable changes to SaveSlot are documented here. The format follows [Keep a 
 - macOS: download SaveSlot as a disk image (`.dmg`) and drag it to Applications.
 - Open DuckDB files, or a DuckDB database in memory: browse, edit and query them.
 - DuckDB: the grid knows each column's type, so numbers line up and add up in the selection totals, and dates and choice columns get their own editors.
+- DuckDB: lists, structs and maps are edited in the value editor, which refuses text DuckDB cannot read and says why.
+- DuckDB: query results are read-only, and the line above them says why and where to edit the rows.
+- DuckDB: import files, copy tables into it and generate test data. A row it refuses stops the load; DuckDB cannot skip it.
+- DuckDB: a number column made by an import or a copy refuses values it would round, instead of rounding them.
 
 ### Changed
 

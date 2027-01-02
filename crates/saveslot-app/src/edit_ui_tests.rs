@@ -772,7 +772,7 @@ pub(crate) fn open_sqlite_table(
 }
 
 /// `table`, made by `sql` in the database file of `profile`, in a data tab once described.
-fn open_file_table(
+pub(crate) fn open_file_table(
     cx: &mut TestAppContext,
     profile: saveslot_core::ConnectionProfile,
     table: &str,
